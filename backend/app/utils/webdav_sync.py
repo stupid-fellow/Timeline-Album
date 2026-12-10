@@ -31,6 +31,7 @@ WEBDAV_STREAM_CHUNK_SIZE = 128 * 1024  # 128KB 非阻塞流式分块，兼顾吞
 WEBDAV_INLINE_MAX_BYTES = 8 * 1024 * 1024  # <=8MB 图片与缩略图直接定长 bytes 上传，规避部分 WebDAV 分块流兼容问题
 WEBDAV_LARGE_FILE_TIMEOUT = httpx.Timeout(connect=15.0, read=300.0, write=60.0, pool=15.0)
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+_OVERWRITE_CONFLICT_STATUS_CODES = frozenset({409, 412, 500})
 _MAX_CONSECUTIVE_FILE_FAILURES = 5
 _CHECKPOINT_SMALL_FILE_INTERVAL = 15
 SNAPSHOT_REL_PATH = "data/album_snapshot.json"
@@ -304,8 +305,12 @@ class WebDavClient:
                 raise asyncio.CancelledError("用户取消 WebDAV 同步")
             if sent_all_flag is not None:
                 sent_all_flag["done"] = False
+            req_headers = dict(headers)
+            if attempt >= 1 and req_headers.get("Content-Type", "").startswith("application/json"):
+                # 部分网盘 WebDAV 网关对 application/json 响应异常，重试时降级为最通用的 octet-stream
+                req_headers["Content-Type"] = "application/octet-stream"
             try:
-                put_kwargs: dict = {"content": build_content(), "headers": headers}
+                put_kwargs: dict = {"content": build_content(), "headers": req_headers}
                 if timeout is not None:
                     put_kwargs["timeout"] = timeout
                 resp = await self.client.put(url, **put_kwargs)
@@ -316,8 +321,16 @@ class WebDavClient:
                 snippet = _extract_error_snippet(resp)
                 detail = f" — {snippet}" if snippet else ""
                 last_err = f"{action_label} {norm} 失败 (HTTP {resp.status_code}{detail})"
-                if resp.status_code not in _RETRYABLE_STATUS_CODES or attempt >= len(retry_delays):
+                retryable = resp.status_code in (_RETRYABLE_STATUS_CODES | _OVERWRITE_CONFLICT_STATUS_CODES)
+                if not retryable or attempt >= len(retry_delays):
                     raise RuntimeError(last_err)
+                # Alist / OpenList 挂载网盘（夸克/115/阿里云盘等）直接覆写已存在文件常返回 HTTP 500/409/412，
+                # 重试前先 DELETE 清理旧文件或半截残留文件，再以全新文件重新上传
+                if resp.status_code in _OVERWRITE_CONFLICT_STATUS_CODES:
+                    try:
+                        await self.delete_path(norm)
+                    except Exception:
+                        pass
             except asyncio.CancelledError:
                 raise
             except PermissionError:
@@ -990,9 +1003,9 @@ async def sync_user_to_webdav(
                 progress.speed_bps = 0
 
                 snap_bytes = json.dumps(snapshot, ensure_ascii=False, indent=2).encode("utf-8")
-                await client.put_bytes(SNAPSHOT_REL_PATH, snap_bytes, content_type="application/json; charset=utf-8")
+                await client.put_bytes(SNAPSHOT_REL_PATH, snap_bytes, content_type="application/json")
                 manifest_bytes = json.dumps(new_manifest, ensure_ascii=False, indent=2).encode("utf-8")
-                await client.put_bytes(MANIFEST_REL_PATH, manifest_bytes, content_type="application/json; charset=utf-8")
+                await client.put_bytes(MANIFEST_REL_PATH, manifest_bytes, content_type="application/json")
 
             now = _utc_now()
             if failed_items:

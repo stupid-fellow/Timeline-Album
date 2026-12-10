@@ -765,3 +765,79 @@ class TestWebDavSyncApi:
         assert res.status == "cancelled"
         assert res.uploaded_files == 2  # 照片 + 缩略图已在视频之前上传并保住断点
         assert webdav_sync.is_user_sync_running(cfg.user_id) is False
+
+    def test_overwrite_500_on_snapshot_auto_deletes_and_retries_cleanly(
+        self, client, auth_headers, test_image_bytes, monkeypatch
+    ):
+        """模拟 Alist / 网盘挂载不支持直接覆写已有文件（二次 PUT 返回 HTTP 500），客户端应自动先 DELETE 再重试成功。"""
+        from app.api import webdav as webdav_api
+        from app.utils import webdav_sync
+
+        monkeypatch.setattr(webdav_sync.WebDavClient, "RETRY_DELAYS", (0.0, 0.0))
+
+        fake = FakeWebDavServer(username="davuser", password="davpass")
+        base_handler = fake.handler
+        deleted_paths: list[str] = []
+
+        async def no_overwrite_handler(request: httpx.Request) -> httpx.Response:
+            path = unquote(request.url.path).rstrip("/") or "/"
+            method = request.method.upper()
+            if method == "PUT" and path in fake.files:
+                return httpx.Response(500, text="Internal Server Error")
+            if method == "DELETE":
+                deleted_paths.append(path)
+            return await base_handler(request)
+
+        transport = httpx.MockTransport(no_overwrite_handler)
+        monkeypatch.setattr(
+            webdav_api,
+            "_client_factory",
+            lambda u, user, pw, rp: webdav_sync.WebDavClient(u, user, pw, rp, transport=transport),
+        )
+
+        client.put(
+            "/api/webdav/config",
+            json={
+                "enabled": True,
+                "server_url": "https://dav.example.com/dav/",
+                "username": "davuser",
+                "password": "davpass",
+                "remote_path": "/时光相册",
+                "auto_sync_interval_minutes": 60,
+                "sync_on_change": True,
+                "sync_media": True,
+                "sync_delete": False,
+            },
+            headers=auth_headers,
+        )
+
+        mid = client.post(
+            "/api/moments",
+            json={"happened_at": "2026-12-10T08:00:00Z", "location_name": "成都"},
+            headers=auth_headers,
+        ).json()["id"]
+        client.post(
+            f"/api/moments/{mid}/photos",
+            files={"file": ("c1.jpg", test_image_bytes, "image/jpeg")},
+            headers=auth_headers,
+        )
+
+        # 首次同步：所有文件都是新建，直接成功
+        s1 = client.post("/api/webdav/sync", headers=auth_headers)
+        assert s1.status_code == 200
+        assert s1.json()["status"] == "success"
+
+        # 再传一张图，触发二次同步：data/album_snapshot.json 与 sync_manifest.json 已存在，直接 PUT 会 500，
+        # 客户端应自动 DELETE 旧文件后再 PUT 成功
+        client.post(
+            f"/api/moments/{mid}/photos",
+            files={"file": ("c2.jpg", test_image_bytes, "image/jpeg")},
+            headers=auth_headers,
+        )
+        s2 = client.post("/api/webdav/sync", headers=auth_headers)
+        assert s2.status_code == 200
+        assert s2.json()["status"] == "success"
+        assert "/dav/时光相册/data/album_snapshot.json" in deleted_paths
+        assert "/dav/时光相册/data/sync_manifest.json" in deleted_paths
+        snap = json.loads(fake.files["/dav/时光相册/data/album_snapshot.json"].decode("utf-8"))
+        assert len(snap["moments"][0]["photos"]) == 2
