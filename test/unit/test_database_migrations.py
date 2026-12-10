@@ -7,7 +7,7 @@ from app.core.migrations import run_startup_migrations
 from app.models import location, moment, photo, share, trip, user, webdav  # noqa: F401
 
 BASELINE_REVISION = "0001_baseline"
-HEAD_REVISION = "0003_add_webdav_sync"
+HEAD_REVISION = "0004_add_photo_content_hash"
 
 
 def _build_legacy_engine(tmp_path, name, request, with_auth_version=True):
