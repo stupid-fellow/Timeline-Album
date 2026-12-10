@@ -111,6 +111,38 @@ export interface ExifInspectResult {
   } | null
 }
 
+export interface BatchPlanItemInput {
+  client_id: string
+  file_name: string
+  taken_at: string | null
+  local_day: string | null
+  latitude: number | null
+  longitude: number | null
+}
+
+export interface BatchPlanCluster {
+  cluster_id: string
+  day_key: string
+  happened_at: string
+  location_name: string
+  address: string
+  city: string
+  province: string
+  latitude: number | null
+  longitude: number | null
+  matched_moment_id: number | null
+  matched_moment_label: string | null
+  missing_time: boolean
+  missing_location: boolean
+  client_ids: string[]
+}
+
+export interface BatchPlanResponse {
+  clusters: BatchPlanCluster[]
+  total_items: number
+  total_clusters: number
+}
+
 export interface CityMarker {
   city: string
   province: string

@@ -464,3 +464,102 @@ class TestMomentsApi:
         )
         assert img_resp.status_code == 201
         assert img_resp.json()["file_size"] == len(padded_jpg)
+
+    def test_batch_plan_clusters_by_day_location_and_matches_existing(
+        self, client, auth_headers, monkeypatch
+    ):
+        """POST /api/moments/batch-plan 按同日邻近位置自动聚类、按簇去重逆地理编码并匹配已有节点。"""
+        from app.utils import geocoding
+
+        geo_calls: list[tuple[float, float]] = []
+
+        async def fake_reverse(lat: float, lng: float):
+            geo_calls.append((lat, lng))
+            if lat > 40:
+                return geocoding.GeocodeResult(
+                    location_name="托斯卡纳",
+                    address="Toscana, Italia",
+                    city="Firenze",
+                    province="Toscana",
+                )
+            return geocoding.GeocodeResult(
+                location_name="迎宾大道",
+                address="西藏自治区林芝市迎宾大道",
+                city="林芝市",
+                province="西藏自治区",
+            )
+
+        monkeypatch.setattr(geocoding, "reverse_geocode", fake_reverse)
+
+        # 先建一个 2026-12-09 林芝已有节点，验证自动匹配建议
+        existing_id = client.post(
+            "/api/moments",
+            json={
+                "happened_at": "2026-12-09T09:00:00Z",
+                "location_name": "迎宾大道",
+                "latitude": 29.6321,
+                "longitude": 94.3717,
+            },
+            headers=auth_headers,
+        ).json()["id"]
+
+        resp = client.post(
+            "/api/moments/batch-plan",
+            json={
+                "distance_threshold_km": 3.0,
+                "tz_offset_minutes": -480,
+                "match_existing": True,
+                "items": [
+                    {
+                        "client_id": "lz-1",
+                        "file_name": "img_1.jpg",
+                        "taken_at": "2026-12-09T09:02:00Z",
+                        "local_day": "2026-12-09",
+                        "latitude": 29.6321,
+                        "longitude": 94.3717,
+                    },
+                    {
+                        "client_id": "lz-2",
+                        "file_name": "img_2.jpg",
+                        "taken_at": "2026-12-09T09:15:00Z",
+                        "local_day": "2026-12-09",
+                        "latitude": 29.6330,
+                        "longitude": 94.3722,
+                    },
+                    {
+                        "client_id": "it-1",
+                        "file_name": "tuscany_1.jpg",
+                        "taken_at": "2026-11-28T10:00:00Z",
+                        "local_day": "2026-11-28",
+                        "latitude": 43.7711,
+                        "longitude": 11.2486,
+                    },
+                    {
+                        "client_id": "it-2",
+                        "file_name": "tuscany_2.jpg",
+                        "taken_at": "2026-11-28T10:25:00Z",
+                        "local_day": "2026-11-28",
+                        "latitude": 43.7720,
+                        "longitude": 11.2495,
+                    },
+                ],
+            },
+            headers=auth_headers,
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["total_items"] == 4
+        assert body["total_clusters"] == 2
+        # 4 张照片聚类为 2 组后，只调用了 2 次逆地理编码而非 4 次
+        assert len(geo_calls) == 2
+
+        first, second = body["clusters"]
+        assert first["day_key"] == "2026-12-09"
+        assert first["client_ids"] == ["lz-1", "lz-2"]
+        assert first["location_name"] == "迎宾大道"
+        assert first["matched_moment_id"] == existing_id
+
+        assert second["day_key"] == "2026-11-28"
+        assert second["client_ids"] == ["it-1", "it-2"]
+        assert second["location_name"] == "托斯卡纳"
+        assert second["matched_moment_id"] is None

@@ -2,10 +2,11 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Delete, Edit, Location, MapLocation, Plus, Search, VideoPlay } from '@element-plus/icons-vue'
+import { Delete, Edit, FolderAdd, Location, MapLocation, Plus, Search, VideoPlay } from '@element-plus/icons-vue'
 import { deleteMoment, getMoments } from '../api/moments'
 import { getConfig } from '../api/config'
 import AuthenticatedImage from '../components/AuthenticatedImage.vue'
+import BatchUploadModal from '../components/BatchUploadModal.vue'
 import EmptyState from '../components/EmptyState.vue'
 import MomentRouteMap from '../components/MomentRouteMap.vue'
 import MomentUploadModal from '../components/MomentUploadModal.vue'
@@ -38,6 +39,7 @@ const maxImageSize = ref(0)
 const maxVideoSize = ref(0)
 
 const uploadModalVisible = ref(false)
+const batchModalVisible = ref(false)
 const editingMoment = ref<Moment | null>(null)
 
 const viewerVisible = ref(false)
@@ -207,6 +209,10 @@ function openViewer(photos: Photo[], index: number) {
           >
             <el-icon><MapLocation /></el-icon>
             <span>{{ showMapPanel ? '收起轨迹地图' : '展开轨迹地图' }}</span>
+          </button>
+          <button type="button" class="map-toggle-btn" data-testid="batch-upload-open-btn" @click="batchModalVisible = true">
+            <el-icon><FolderAdd /></el-icon>
+            <span>批量智能导入</span>
           </button>
           <button type="button" class="upload-cta" @click="openCreateModal">
             <el-icon><Plus /></el-icon>
@@ -403,6 +409,12 @@ function openViewer(photos: Photo[], index: number) {
       :max-image-size="maxImageSize"
       :max-video-size="maxVideoSize"
       @close="uploadModalVisible = false"
+      @saved="loadMoments"
+    />
+
+    <BatchUploadModal
+      :visible="batchModalVisible"
+      @close="batchModalVisible = false"
       @saved="loadMoments"
     />
 

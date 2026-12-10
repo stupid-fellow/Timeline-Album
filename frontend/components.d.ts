@@ -12,6 +12,7 @@ export {}
 declare module 'vue' {
   export interface GlobalComponents {
     AuthenticatedImage: typeof import('./src/components/AuthenticatedImage.vue')['default']
+    BatchUploadModal: typeof import('./src/components/BatchUploadModal.vue')['default']
     ElButton: typeof import('element-plus/es')['ElButton']
     ElCol: typeof import('element-plus/es')['ElCol']
     ElDatePicker: typeof import('element-plus/es')['ElDatePicker']

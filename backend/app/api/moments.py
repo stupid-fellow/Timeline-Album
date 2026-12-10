@@ -18,6 +18,9 @@ from app.models.photo import Photo
 from app.models.trip import Trip
 from app.models.user import User
 from app.schemas.moment import (
+    BatchPlanClusterResponse,
+    BatchPlanRequest,
+    BatchPlanResponse,
     ExifInspectResponse,
     GeocodeInfo,
     MomentCreate,
@@ -27,6 +30,12 @@ from app.schemas.moment import (
     RecentLocationResponse,
 )
 from app.schemas.photo import PhotoResponse
+from app.utils.clustering import (
+    ClusterInputItem,
+    cluster_media_items,
+    match_existing_moments,
+    merge_same_location_clusters,
+)
 from app.utils.exif import extract_photo_exif
 from app.utils import geocoding
 from app.utils.image import delete_image_files, save_image, validate_image
@@ -127,6 +136,92 @@ async def inspect_exif(
         latitude=meta.latitude,
         longitude=meta.longitude,
         geocode=geo_info,
+    )
+
+
+@router.post("/batch-plan", response_model=BatchPlanResponse)
+async def plan_batch_upload(
+    payload: BatchPlanRequest,
+    user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """按拍摄日期与邻近坐标把批量文件自动归类为时光节点，并按簇去重解析地址与匹配已有节点。"""
+    cluster_inputs = [
+        ClusterInputItem(
+            client_id=item.client_id,
+            file_name=item.file_name,
+            taken_at=item.taken_at,
+            local_day=item.local_day,
+            latitude=item.latitude,
+            longitude=item.longitude,
+        )
+        for item in payload.items
+    ]
+    clusters = cluster_media_items(
+        cluster_inputs,
+        distance_threshold_km=payload.distance_threshold_km,
+        tz_offset_minutes=payload.tz_offset_minutes,
+    )
+
+    # 每个坐标簇中心仅逆地理编码一次（3 位小数 ~110m 缓存去重），避免触发 Nominatim 限频
+    geo_cache: dict[tuple[float, float], geocoding.GeocodeResult | None] = {}
+    for c in clusters:
+        if not c.has_gps or c.latitude is None or c.longitude is None:
+            continue
+        cache_key = (round(c.latitude, 3), round(c.longitude, 3))
+        if cache_key not in geo_cache:
+            try:
+                geo_cache[cache_key] = await geocoding.reverse_geocode(c.latitude, c.longitude)
+            except Exception as exc:
+                logger.warning("批量规划逆地理编码失败 (%s, %s): %s", c.latitude, c.longitude, exc)
+                geo_cache[cache_key] = None
+        geo = geo_cache[cache_key]
+        if geo is not None:
+            c.location_name = geo.location_name
+            c.address = geo.address
+            c.city = geo.city
+            c.province = geo.province
+
+    clusters = merge_same_location_clusters(
+        clusters,
+        distance_threshold_km=payload.distance_threshold_km,
+    )
+
+    if payload.match_existing:
+        existing_moments = (
+            db.query(Moment)
+            .filter(Moment.user_id == user_id)
+            .all()
+        )
+        match_existing_moments(
+            clusters,
+            existing_moments,
+            distance_threshold_km=payload.distance_threshold_km,
+            tz_offset_minutes=payload.tz_offset_minutes,
+        )
+
+    return BatchPlanResponse(
+        clusters=[
+            BatchPlanClusterResponse(
+                cluster_id=c.cluster_id,
+                day_key=c.day_key,
+                happened_at=_iso_utc(c.happened_at),
+                location_name=c.location_name,
+                address=c.address,
+                city=c.city,
+                province=c.province,
+                latitude=c.latitude,
+                longitude=c.longitude,
+                matched_moment_id=c.matched_moment_id,
+                matched_moment_label=c.matched_moment_label,
+                missing_time=(c.day_key == "unknown"),
+                missing_location=(not c.has_gps),
+                client_ids=c.client_ids,
+            )
+            for c in clusters
+        ],
+        total_items=len(payload.items),
+        total_clusters=len(clusters),
     )
 
 

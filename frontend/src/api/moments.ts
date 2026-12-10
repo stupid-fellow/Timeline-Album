@@ -1,5 +1,12 @@
 import request from './request'
-import type { ExifInspectResult, Moment, MomentListResponse, Photo } from '../types'
+import type {
+  BatchPlanItemInput,
+  BatchPlanResponse,
+  ExifInspectResult,
+  Moment,
+  MomentListResponse,
+  Photo,
+} from '../types'
 
 export interface MomentQueryParams {
   q?: string
@@ -44,6 +51,17 @@ export function inspectExif(file: File) {
   return request.post<ExifInspectResult>('/moments/inspect-exif', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
     timeout: 0,
+  })
+}
+
+export function planBatchUpload(payload: {
+  items: BatchPlanItemInput[]
+  distance_threshold_km?: number
+  tz_offset_minutes?: number
+  match_existing?: boolean
+}) {
+  return request.post<BatchPlanResponse>('/moments/batch-plan', payload, {
+    timeout: 60000,
   })
 }
 
