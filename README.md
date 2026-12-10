@@ -38,52 +38,29 @@
 
 ---
 
-## 部署方式一：VPS 直接拉取 GHCR 预构建镜像（最省内存，1C1G 秒起，推荐）
+## 部署方式一：VPS Docker Compose 源码构建一键部署（推荐，1C1G 可跑）
 
-推送代码到 `main` 分支后，GitHub Actions（[.github/workflows/docker-build.yml](./.github/workflows/docker-build.yml)）会自动运行全量前后端测试并构建多架构（`linux/amd64` + `linux/arm64`）镜像发布到 GHCR：
-- `ghcr.io/stupid-fellow/timeline-album/frontend:latest`
-- `ghcr.io/stupid-fellow/timeline-album/backend:latest`
+无需依赖第三方 CI / 镜像仓库，直接在 VPS 上拉取代码并构建运行：
 
-*(首次构建完成后，在 GitHub 仓库右侧 **Packages** 中将 `frontend` 与 `backend` 两个包设为 **Public**，即可在 VPS 免登录直接拉取；若保持私有，在 VPS 执行一次 `docker login ghcr.io` 即可。)*
-
-### 1. 在 VPS 上准备配置（无需下载源码编译）
+### 1. （1C1G / 1C2G 小内存 VPS 建议）先补 2GB Swap 防止前端编译内存不足
 
 ```bash
-mkdir -p album && cd album
-curl -fsSLO https://raw.githubusercontent.com/stupid-fellow/Timeline-Album/main/docker-compose.pull.yml
-curl -fsSLO https://raw.githubusercontent.com/stupid-fellow/Timeline-Album/main/.env.example
-cp .env.example .env
-# 生成 32+ 字节随机密钥填入 .env 中的 JWT_SECRET（唯一必填项）
-python3 -c "import secrets; print(secrets.token_urlsafe(36))"
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
 ```
 
-### 2. 拉取镜像并启动
-
-```bash
-docker compose -f docker-compose.pull.yml pull
-docker compose -f docker-compose.pull.yml up -d
-```
-
-- 后续更新版本：再次执行 `docker compose -f docker-compose.pull.yml pull && docker compose -f docker-compose.pull.yml up -d` 即可完成无感升级，数据完整保留在 `./data`。
-
----
-
-## 部署方式二：VPS Docker Compose 源码本地构建
-
-如需在 VPS 上直接从源码构建镜像：
-
-### 1. 拉取代码并准备环境变量
+### 2. 拉取代码并生成 `.env`
 
 ```bash
 git clone https://github.com/stupid-fellow/Timeline-Album.git album && cd album
 cp .env.example .env
-# 生成 32+ 字节随机密钥填入 JWT_SECRET（唯一必填项）
-python3 -c "import secrets; print(secrets.token_urlsafe(36))"
+SECRET=$(python3 -c "import secrets; print(secrets.token_urlsafe(36))")
+sed -i "s|^JWT_SECRET=.*|JWT_SECRET=${SECRET}|" .env
+sed -i "s|^PUID=.*|PUID=$(id -u)|; s|^PGID=.*|PGID=$(id -g)|" .env
 ```
 
-编辑 `.env` 填入 `JWT_SECRET`（其余 `AMAP_KEY` 等均为可选）。
+*(其余 `AMAP_KEY` 等均为可选；若服务器未装 `python3`，可用 `openssl rand -base64 36` 生成 32 字节以上随机串填入 `JWT_SECRET=`。)*
 
-### 2. 构建并启动
+### 3. 构建并启动
 
 ```bash
 docker compose up -d --build
@@ -92,6 +69,26 @@ docker compose up -d --build
 - 前端入口：`http://<VPS_IP>:8001`
 - 后端 API：`http://<VPS_IP>:8002`（生产环境建议仅通过外层 HTTPS 反代访问前端端口，不对公网暴露 8002）
 - 首次打开网页会自动弹出 **「初次安装 · 设置管理员账户」** 页面，设置好用户名与密码即可开始使用。
+- **后续一键升级**（数据完整保留在 `./data`）：
+  ```bash
+  cd album && git pull && docker compose up -d --build
+  ```
+
+---
+
+## 部署方式二（可选）：直接拉取预构建 Docker 镜像
+
+若已启用 GitHub Actions（[.github/workflows/docker-build.yml](./.github/workflows/docker-build.yml) 自动发布多架构镜像到 GHCR），或通过阿里云 ACR / Docker Hub 推送了预构建镜像，可使用 [docker-compose.pull.yml](./docker-compose.pull.yml) 免编译直接拉取：
+
+```bash
+mkdir -p album && cd album
+curl -fsSLO https://raw.githubusercontent.com/stupid-fellow/Timeline-Album/main/docker-compose.pull.yml
+curl -fsSLO https://raw.githubusercontent.com/stupid-fellow/Timeline-Album/main/.env.example
+cp .env.example .env
+# 编辑 .env 填入 JWT_SECRET（以及自定义镜像仓库 GHCR_REPO / IMAGE_TAG）
+docker compose -f docker-compose.pull.yml pull
+docker compose -f docker-compose.pull.yml up -d
+```
 
 ### 3. 外层 HTTPS 反代（支持大视频无上限流式直传）
 
