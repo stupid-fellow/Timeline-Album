@@ -26,7 +26,7 @@ interface PendingMediaItem {
   error?: string
 }
 
-const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp'])
+const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif'])
 const VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', 'm4v'])
 
 const props = withDefaults(
@@ -456,7 +456,7 @@ async function handleSubmit() {
             data-testid="media-file-input"
             type="file"
             multiple
-            accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/quicktime,video/webm,.m4v"
+            accept="image/jpeg,image/png,image/gif,image/webp,image/heic,image/heif,.heic,.heif,video/mp4,video/quicktime,video/webm,.m4v"
             class="sr-input"
             @change="onFileChange"
           />

@@ -7,6 +7,12 @@ import uuid
 import logging
 
 from PIL import Image, ImageOps
+try:
+    import pillow_heif
+
+    pillow_heif.register_heif_opener()
+except ImportError:  # pragma: no cover
+    pillow_heif = None
 
 from app.core.config import settings
 from app.utils.storage import StoredFileUnavailable, UnsafeStoredPath, delete_stored_file, validate_stored_path
@@ -40,6 +46,8 @@ _EXPECTED_FORMATS: dict[str, set[str]] = {
     "png": {"PNG"},
     "gif": {"GIF"},
     "webp": {"WEBP"},
+    "heic": {"HEIF"},
+    "heif": {"HEIF"},
 }
 
 
@@ -162,7 +170,9 @@ def ensure_preview_image(original_path: str) -> str:
 
     ext = orig_file.suffix.lower().lstrip(".")
     orig_size = orig_file.stat().st_size
-    if ext == "gif" or orig_size <= PREVIEW_SKIP_BYTES:
+    is_heif = ext in ("heic", "heif")
+    # 浏览器原生普遍不支持直接渲染 HEIC/HEIF，必须始终转为 JPEG 预览图
+    if not is_heif and (ext == "gif" or orig_size <= PREVIEW_SKIP_BYTES):
         return safe_orig
 
     preview_rel = get_preview_rel_path(safe_orig)
@@ -183,8 +193,8 @@ def ensure_preview_image(original_path: str) -> str:
                 if hasattr(img, "n_frames") and img.n_frames > 1:
                     img.seek(0)
                 img = ImageOps.exif_transpose(img)
-                # 尺寸已经 <= 1920 且体积不大时直接用原图
-                if max(img.width, img.height) <= PREVIEW_MAX_EDGE and orig_size <= 1200 * 1024:
+                # 尺寸已经 <= 1920 且体积不大时直接用原图（HEIC/HEIF 仍需转为 JPEG）
+                if not is_heif and max(img.width, img.height) <= PREVIEW_MAX_EDGE and orig_size <= 1200 * 1024:
                     return safe_orig
                 img = img.convert("RGB")
                 img.thumbnail((PREVIEW_MAX_EDGE, PREVIEW_MAX_EDGE), Image.LANCZOS)

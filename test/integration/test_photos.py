@@ -586,3 +586,48 @@ class TestPhotoDeduplication:
             headers=auth_headers_user_b,
         )
         assert r3.status_code == 201
+
+
+@pytest.mark.integration
+class TestHeicSupport:
+    """B1: iPhone HEIC / HEIF 无损原图保存、EXIF 解析与 JPEG 缩略图/预览图生成。"""
+
+    def test_upload_heic_extracts_exif_generates_jpeg_thumb_and_preview_keeps_original(
+        self, client, auth_headers, sample_trip_data, upload_dir
+    ):
+        import pillow_heif
+
+        pillow_heif.register_heif_opener()
+        buf = BytesIO()
+        img = Image.new("RGB", (800, 600), color=(66, 135, 245))
+        exif = Image.Exif()
+        exif[0x9003] = "2026:10:05 14:22:00"
+        img.save(buf, format="HEIF", exif=exif)
+        heic_bytes = buf.getvalue()
+
+        resp = client.post("/api/trips", json=sample_trip_data, headers=auth_headers)
+        loc_id = client.get(f"/api/trips/{resp.json()['id']}", headers=auth_headers).json()["locations"][0]["id"]
+
+        up = client.post(
+            f"/api/photos/upload/{loc_id}",
+            files={"file": ("IMG_8888.HEIC", heic_bytes, "image/heic")},
+            headers=auth_headers,
+        )
+        assert up.status_code == 201
+        data = up.json()
+        assert data["mime_type"] == "image/heic"
+        assert data["taken_at"] == "2026-10-05T14:22:00"
+
+        # 缩略图与高清预览均自动转为浏览器兼容的 JPEG
+        thumb = client.get(data["thumbnail_url"], headers=auth_headers)
+        assert thumb.status_code == 200
+        assert Image.open(BytesIO(thumb.content)).format == "JPEG"
+
+        preview = client.get(data["preview_url"], headers=auth_headers)
+        assert preview.status_code == 200
+        assert Image.open(BytesIO(preview.content)).format == "JPEG"
+
+        # 原图完整保留无损 HEIC 字节流供下载与 WebDAV 备份
+        orig = client.get(data["original_url"], headers=auth_headers)
+        assert orig.status_code == 200
+        assert orig.content == heic_bytes

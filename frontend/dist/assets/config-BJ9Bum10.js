@@ -1,0 +1,1 @@
+import{c as e}from"./index-BuYtnbK_.js";async function t(){let{data:t}=await e.get(`/config`);return t}export{t};

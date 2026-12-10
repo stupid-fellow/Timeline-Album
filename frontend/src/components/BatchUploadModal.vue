@@ -10,7 +10,7 @@ import {
   VideoCamera,
   WarningFilled,
 } from '@element-plus/icons-vue'
-import { createMoment, planBatchUpload, uploadMomentMedia } from '../api/moments'
+import { createMoment, inspectExif, planBatchUpload, uploadMomentMedia } from '../api/moments'
 import { searchPoi } from '../api/amap'
 import { gcj02ToWgs84 } from '../utils/coords'
 import { extractClientExif } from '../utils/exifClient'
@@ -57,7 +57,7 @@ interface EditableCluster {
   poiResults: AmapPoi[]
 }
 
-const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp'])
+const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif'])
 const VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', 'm4v'])
 
 const DISTANCE_PRESETS = [
@@ -309,6 +309,29 @@ async function addFiles(fileList: FileList | File[]) {
         hasExifTime = exif.hasExifTime
         hasExifGps = exif.hasExifGps
         fileLastModifiedIso = exif.fileLastModifiedIso
+
+        const ext = file.name.includes('.') ? file.name.split('.').pop()!.toLowerCase() : ''
+        if ((ext === 'heic' || ext === 'heif') && !hasExifTime && !hasExifGps) {
+          try {
+            const { data: srvExif } = await inspectExif(file)
+            if (srvExif.taken_at) {
+              const dt = new Date(srvExif.taken_at)
+              if (!Number.isNaN(dt.getTime())) {
+                const pad = (n: number) => String(n).padStart(2, '0')
+                takenAtIso = dt.toISOString()
+                localDay = `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`
+                hasExifTime = true
+              }
+            }
+            if (srvExif.latitude != null && srvExif.longitude != null) {
+              latitude = srvExif.latitude
+              longitude = srvExif.longitude
+              hasExifGps = true
+            }
+          } catch {
+            // 服务端 EXIF 回退失败时交由界面缺失提示处理
+          }
+        }
       } else if (fileLastModifiedIso) {
         // 视频暂以文件修改时间做日期初分组，实际上传后服务端会进一步读取视频内嵌元数据
         const d = new Date(fileLastModifiedIso)
@@ -617,7 +640,7 @@ async function handleSubmit() {
             data-testid="batch-file-input"
             type="file"
             multiple
-            accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/quicktime,video/webm,.m4v"
+            accept="image/jpeg,image/png,image/gif,image/webp,image/heic,image/heif,.heic,.heif,video/mp4,video/quicktime,video/webm,.m4v"
             class="sr-input"
             @change="onFileChange"
           />

@@ -569,7 +569,11 @@ def upload_moment_media(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
-        mime_type = mimetypes.guess_type(filename)[0] or "image/jpeg"
+        ext_lower = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+        if ext_lower in ("heic", "heif"):
+            mime_type = f"image/{ext_lower}"
+        else:
+            mime_type = mimetypes.guess_type(filename)[0] or "image/jpeg"
         photo = Photo(
             location_id=None,
             moment_id=moment_id,

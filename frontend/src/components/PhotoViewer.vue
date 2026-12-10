@@ -13,6 +13,7 @@ interface ViewerMediaItem {
   file_name: string
   file_size?: number
   media_type?: 'image' | 'video'
+  mime_type?: string
   stream_url?: string | null
   taken_at?: string | null
 }
@@ -96,14 +97,29 @@ function resetZoom() {
   isPanning.value = false
 }
 
+const isHeicImage = computed(() => {
+  const media = currentMedia.value
+  if (!media || isCurrentVideo.value) return false
+  const mime = (media.mime_type || '').toLowerCase()
+  return mime === 'image/heic' || mime === 'image/heif' || /\.(heic|heif)$/i.test(media.file_name || '')
+})
+
 const hasDistinctPreview = computed(() =>
-  Boolean(!isCurrentVideo.value && currentMedia.value?.preview_url && currentMedia.value.preview_url !== currentMedia.value.original_url),
+  Boolean(
+    !isCurrentVideo.value
+    && !isHeicImage.value
+    && currentMedia.value?.preview_url
+    && currentMedia.value.preview_url !== currentMedia.value.original_url,
+  ),
 )
 
 const activeImageSrc = computed(() => {
   const media = currentMedia.value
   if (!media || isCurrentVideo.value) return undefined
-  const baseUrl = viewingOriginal.value || !media.preview_url ? media.original_url : media.preview_url
+  // HEIC/HEIF 浏览器原生不支持渲染，即使放大也始终走 1920px JPEG 预览图
+  const baseUrl = (viewingOriginal.value && !isHeicImage.value) || !media.preview_url
+    ? media.original_url
+    : media.preview_url
   if (!retryNonce.value) return baseUrl
   const sep = baseUrl.includes('?') ? '&' : '?'
   return `${baseUrl}${sep}r=${retryNonce.value}`
@@ -522,6 +538,9 @@ onUnmounted(() => {
           </button>
           <span v-else-if="hasDistinctPreview && viewingOriginal" class="viewer-origin-tag">
             已显示原图
+          </span>
+          <span v-else-if="isHeicImage" class="viewer-origin-tag" data-testid="viewer-heic-tag">
+            HEIC 原图可下载
           </span>
           <button
             type="button"

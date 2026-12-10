@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     MAX_REQUEST_BODY_SIZE: int = 12 * 1024 * 1024
     EXPORT_TMP_DIR: Path = Path("data/tmp")
     EXPORT_TMP_MAX_AGE_SECONDS: int = 24 * 60 * 60
-    ALLOWED_EXTENSIONS: set = {"jpg", "jpeg", "png", "gif", "webp"}
+    ALLOWED_EXTENSIONS: set = {"jpg", "jpeg", "png", "gif", "webp", "heic", "heif"}
     ALLOWED_VIDEO_EXTENSIONS: set = {"mp4", "mov", "webm", "m4v"}
 
     # Amap & Geocoding

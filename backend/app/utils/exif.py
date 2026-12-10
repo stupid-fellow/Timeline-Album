@@ -5,6 +5,12 @@ from io import BytesIO
 import math
 
 from PIL import ExifTags, Image
+try:
+    import pillow_heif
+
+    pillow_heif.register_heif_opener()
+except ImportError:  # pragma: no cover
+    pillow_heif = None
 
 
 @dataclass(frozen=True)

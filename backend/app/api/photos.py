@@ -197,7 +197,11 @@ def upload_photo(
             raise HTTPException(status_code=400, detail=str(exc))
 
         exif_meta = extract_photo_exif(file_bytes)
-        mime_type = mimetypes.guess_type(filename)[0] or "image/jpeg"
+        ext_lower = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+        if ext_lower in ("heic", "heif"):
+            mime_type = f"image/{ext_lower}"
+        else:
+            mime_type = mimetypes.guess_type(filename)[0] or "image/jpeg"
         photo = Photo(
             location_id=location_id,
             original_path=paths["original_path"],

@@ -745,7 +745,7 @@ async function handleSave() {
                   <el-upload
                     :show-file-list="false"
                     :before-upload="(file: File) => handleUploadPhoto(loc, file)"
-                    accept="image/jpeg,image/png,image/gif,image/webp"
+                    accept="image/jpeg,image/png,image/gif,image/webp,image/heic,image/heif,.heic,.heif"
                   >
                     <el-button size="small">照片</el-button>
                   </el-upload>

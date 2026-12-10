@@ -201,7 +201,7 @@ function bumpPhotoCount(locationId: number, delta: number) {
   if (loc) loc.photo_count = Math.max(0, (loc.photo_count || 0) + delta)
 }
 
-const ALLOWED_IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp'])
+const ALLOWED_IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif'])
 const ALLOWED_VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', 'm4v'])
 const fileDragOverLocationId = ref<number | null>(null)
 
@@ -719,7 +719,7 @@ defineExpose({ refreshPhotos: loadPhotos })
                       :show-file-list="false"
                       :before-upload="beforeUpload(loc.id)"
                       :multiple="true"
-                      accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/quicktime,video/webm,.m4v"
+                      accept="image/jpeg,image/png,image/gif,image/webp,image/heic,image/heif,.heic,.heif,video/mp4,video/quicktime,video/webm,.m4v"
                       class="upload-card"
                     >
                       <div

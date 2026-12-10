@@ -500,4 +500,55 @@ describe('PhotoViewer', () => {
     await nextTick()
     expect(stage.classes()).not.toContain('viewer-stage--zoomed')
   })
+
+  it('keeps HEIC photos on JPEG preview even when zoomed and downloads the lossless HEIC original', async () => {
+    localStorage.setItem('token', 'heic-token')
+    const requestedUrls: string[] = []
+    request.defaults.adapter = vi.fn(async (config: any) => {
+      requestedUrls.push(config.url)
+      return {
+        data: new Blob(['heic-or-preview'], { type: 'image/jpeg' }),
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      }
+    })
+    vi.mocked(URL.createObjectURL)
+      .mockReturnValueOnce('blob:heic-preview')
+      .mockReturnValueOnce('blob:heic-download')
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    try {
+      const heicPhotos = [
+        {
+          id: 99,
+          original_url: '/api/photos/99/original?v=heic',
+          preview_url: '/api/photos/99/preview?v=heic',
+          thumbnail_url: '/api/photos/99/thumbnail?v=heic',
+          file_name: 'IMG_8888.HEIC',
+          mime_type: 'image/heic',
+        },
+      ]
+      const wrapper = mount(PhotoViewer, {
+        props: { photos: heicPhotos, index: 0, visible: true },
+        global: { stubs: globalStubs },
+      })
+      await vi.waitFor(() => expect(wrapper.get('.viewer-content img').attributes('src')).toBe('blob:heic-preview'))
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="viewer-original-btn"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="viewer-heic-tag"]').exists()).toBe(true)
+
+      await wrapper.get('.viewer-stage').trigger('dblclick')
+      await flushPromises()
+      expect(requestedUrls).not.toContain('/photos/99/original?v=heic')
+
+      await wrapper.get('[data-testid="viewer-download-btn"]').trigger('click')
+      await flushPromises()
+      expect(requestedUrls).toContain('/photos/99/original?v=heic')
+      expect(clickSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      clickSpy.mockRestore()
+    }
+  })
 })
