@@ -16,7 +16,7 @@ def validate_jwt_secret(secret: str) -> None:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     APP_NAME: str = "时光相册"
     DEBUG: bool = False

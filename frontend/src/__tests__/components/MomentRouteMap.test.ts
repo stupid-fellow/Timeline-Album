@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import type { Moment } from '../../types'
+import { gcj02ToWgs84, wgs84ToGcj02 } from '../../utils/coords'
 
 enableAutoUnmount(afterEach)
 
 const leafletState = vi.hoisted(() => ({
+  tileUrls: [] as string[],
   polylines: [] as Array<{ latlngs: [number, number][] }>,
   markers: [] as Array<{ latlng: [number, number]; handlers: Record<string, () => void> }>,
   mapHandlers: {} as Record<string, (ev: any) => void>,
@@ -38,7 +40,10 @@ vi.mock('leaflet', () => {
   }
   const mockL = {
     map: vi.fn(() => mapObj),
-    tileLayer: vi.fn(() => ({ addTo: vi.fn() })),
+    tileLayer: vi.fn((url: string) => {
+      leafletState.tileUrls.push(url)
+      return { addTo: vi.fn().mockReturnThis(), remove: vi.fn() }
+    }),
     layerGroup: vi.fn(() => layerGroupObj),
     polyline: vi.fn((latlngs: [number, number][]) => {
       leafletState.polylines.push({ latlngs })
@@ -113,27 +118,40 @@ const sampleMoments: Moment[] = [
 describe('MomentRouteMap', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    leafletState.tileUrls.length = 0
     leafletState.polylines.length = 0
     leafletState.markers.length = 0
     for (const k of Object.keys(leafletState.mapHandlers)) delete leafletState.mapHandlers[k]
   })
 
-  it('draws a chronological polyline excluding coordinate-less moments and emits select-moment on marker click', async () => {
+  it('uses keyless Amap Chinese tiles by default (converting WGS-84 to GCJ-02) and switches to WGS-84 OSM tiles', async () => {
     const wrapper = mount(MomentRouteMap, {
       props: { moments: sampleMoments, activeMomentId: null },
     })
     await nextTick()
 
+    expect(leafletState.tileUrls[0]).toContain('autonavi.com')
+    expect(leafletState.tileUrls[0]).not.toContain('cartocdn.com')
     expect(leafletState.markers).toHaveLength(2)
     expect(leafletState.polylines).toHaveLength(1)
-    // 按时间升序：2025 成都 (id=1) -> 2026 杭州 (id=2)
+
+    // 默认高德中文瓦片下，WGS-84 存储坐标自动转为 GCJ-02 渲染，避免国内偏移
+    const p1 = wgs84ToGcj02(30.663, 104.053)
+    const p2 = wgs84ToGcj02(30.259, 120.148)
+    expect(leafletState.polylines[0].latlngs[0][0]).toBeCloseTo(p1.latitude, 5)
+    expect(leafletState.polylines[0].latlngs[1][0]).toBeCloseTo(p2.latitude, 5)
+
+    // 点击标点触发节点定位
+    leafletState.markers[1].handlers.click()
+    expect(wrapper.emitted('select-moment')?.[0]).toEqual([2])
+
+    // 切换到 OSM 底图后直接使用标准 WGS-84 坐标
+    await wrapper.get('[data-testid="tile-switch-osm"]').trigger('click')
+    expect(leafletState.tileUrls[leafletState.tileUrls.length - 1]).toContain('openstreetmap.org')
     expect(leafletState.polylines[0].latlngs).toEqual([
       [30.663, 104.053],
       [30.259, 120.148],
     ])
-
-    leafletState.markers[1].handlers.click()
-    expect(wrapper.emitted('select-moment')?.[0]).toEqual([2])
   })
 
   it('steps chronologically along the route during playback and stops when paused', async () => {
@@ -154,13 +172,14 @@ describe('MomentRouteMap', () => {
     vi.useRealTimers()
   })
 
-  it('emits pick-coords when clicking map in pickerMode', async () => {
+  it('converts GCJ-02 click coordinates back to standard WGS-84 in pickerMode on default Amap tiles', async () => {
     const wrapper = mount(MomentRouteMap, {
       props: { moments: [], activeMomentId: null, pickerMode: true, pickedCoords: null },
     })
     await nextTick()
 
     leafletState.mapHandlers.click?.({ latlng: { lat: 31.2304, lng: 121.4737 } })
-    expect(wrapper.emitted('pick-coords')?.[0]).toEqual([{ latitude: 31.2304, longitude: 121.4737 }])
+    const expected = gcj02ToWgs84(31.2304, 121.4737)
+    expect(wrapper.emitted('pick-coords')?.[0]).toEqual([expected])
   })
 })

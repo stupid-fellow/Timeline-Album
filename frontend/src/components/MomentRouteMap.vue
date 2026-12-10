@@ -3,6 +3,47 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import type { Moment } from '../types'
+import { gcj02ToWgs84, wgs84ToGcj02 } from '../utils/coords'
+
+type TileSourceId = 'amap' | 'satellite' | 'osm'
+
+interface TileSourceConfig {
+  id: TileSourceId
+  label: string
+  url: string
+  subdomains?: string | string[]
+  attribution: string
+  maxZoom: number
+  coordSystem: 'gcj02' | 'wgs84'
+}
+
+const TILE_SOURCES: Record<TileSourceId, TileSourceConfig> = {
+  amap: {
+    id: 'amap',
+    label: '中文',
+    url: 'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
+    subdomains: '1234',
+    attribution: '&copy; 高德地图',
+    maxZoom: 18,
+    coordSystem: 'gcj02',
+  },
+  satellite: {
+    id: 'satellite',
+    label: '卫星',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution: '&copy; Esri World Imagery',
+    maxZoom: 18,
+    coordSystem: 'wgs84',
+  },
+  osm: {
+    id: 'osm',
+    label: 'OSM',
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; OpenStreetMap contributors',
+    maxZoom: 19,
+    coordSystem: 'wgs84',
+  },
+}
 
 const props = withDefaults(
   defineProps<{
@@ -24,9 +65,11 @@ const emit = defineEmits<{
 
 const mapEl = ref<HTMLElement | null>(null)
 let mapInstance: L.Map | null = null
+let activeTileLayer: L.TileLayer | null = null
 let overlayGroup: L.LayerGroup | null = null
 let playbackTimer: ReturnType<typeof setInterval> | null = null
 
+const activeTileId = ref<TileSourceId>('amap')
 const isPlaying = ref(false)
 const playbackIndex = ref(0)
 
@@ -40,6 +83,43 @@ const geoMoments = computed(() =>
       return diff !== 0 ? diff : a.id - b.id
     }),
 )
+
+function toMapLatLng(lat: number, lng: number): [number, number] {
+  if (TILE_SOURCES[activeTileId.value].coordSystem === 'gcj02') {
+    const g = wgs84ToGcj02(lat, lng)
+    return [g.latitude, g.longitude]
+  }
+  return [lat, lng]
+}
+
+function fromMapLatLng(lat: number, lng: number): { latitude: number; longitude: number } {
+  if (TILE_SOURCES[activeTileId.value].coordSystem === 'gcj02') {
+    return gcj02ToWgs84(lat, lng)
+  }
+  return { latitude: Number(lat.toFixed(6)), longitude: Number(lng.toFixed(6)) }
+}
+
+function applyTileLayer(sourceId: TileSourceId) {
+  if (!mapInstance) return
+  if (activeTileLayer) {
+    activeTileLayer.remove()
+    activeTileLayer = null
+  }
+  const src = TILE_SOURCES[sourceId]
+  const opts: L.TileLayerOptions = {
+    attribution: src.attribution,
+    maxZoom: src.maxZoom,
+  }
+  if (src.subdomains) opts.subdomains = src.subdomains
+  activeTileLayer = L.tileLayer(src.url, opts).addTo(mapInstance)
+}
+
+function switchTileSource(sourceId: TileSourceId) {
+  if (activeTileId.value === sourceId) return
+  activeTileId.value = sourceId
+  applyTileLayer(sourceId)
+  renderOverlays(false)
+}
 
 function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (ch) => ({
@@ -86,7 +166,7 @@ function togglePlayback() {
     }
     emit('select-moment', node.id)
     if (mapInstance && node.latitude != null && node.longitude != null) {
-      mapInstance.flyTo([node.latitude, node.longitude], Math.max(10, 6), { duration: 0.7 })
+      mapInstance.flyTo(toMapLatLng(node.latitude, node.longitude), 10, { duration: 0.7 })
     }
   }
 
@@ -112,15 +192,16 @@ function renderOverlays(shouldFitBounds = false) {
 
   if (props.pickerMode) {
     if (props.pickedCoords) {
+      const pt = toMapLatLng(props.pickedCoords.latitude, props.pickedCoords.longitude)
       const icon = L.divIcon({
         className: 'moment-pin-wrapper',
         html: '<span class="moment-pin moment-pin--active">●</span>',
         iconSize: [28, 28],
         iconAnchor: [14, 14],
       })
-      L.marker([props.pickedCoords.latitude, props.pickedCoords.longitude], { icon }).addTo(overlayGroup)
+      L.marker(pt, { icon }).addTo(overlayGroup)
       if (shouldFitBounds) {
-        mapInstance.setView([props.pickedCoords.latitude, props.pickedCoords.longitude], 12)
+        mapInstance.setView(pt, 12)
       }
     }
     return
@@ -129,13 +210,15 @@ function renderOverlays(shouldFitBounds = false) {
   const nodes = geoMoments.value
   if (nodes.length === 0) return
 
-  const latlngs: [number, number][] = nodes.map((m) => [m.latitude as number, m.longitude as number])
+  const latlngs: [number, number][] = nodes.map((m) =>
+    toMapLatLng(m.latitude as number, m.longitude as number),
+  )
 
   if (latlngs.length >= 2) {
     L.polyline(latlngs, {
       color: '#8f6a20',
       weight: 3,
-      opacity: 0.85,
+      opacity: 0.88,
       dashArray: '7 6',
       lineJoin: 'round',
     }).addTo(overlayGroup)
@@ -159,7 +242,7 @@ function renderOverlays(shouldFitBounds = false) {
       iconAnchor: [13, 13],
     })
 
-    const marker = L.marker([m.latitude as number, m.longitude as number], { icon })
+    const marker = L.marker(latlngs[idx], { icon })
     const label = escapeHtml(m.location_name || m.city || '已标记地点')
     marker.bindTooltip(
       `<strong>${label}</strong><br/><span style="opacity:.75">${formatShortDate(m.happened_at)} · ${m.photos.length} 项媒体</span>`,
@@ -187,7 +270,7 @@ function fitAll() {
 onMounted(() => {
   if (!mapEl.value) return
   const initialCenter: [number, number] = props.pickedCoords
-    ? [props.pickedCoords.latitude, props.pickedCoords.longitude]
+    ? toMapLatLng(props.pickedCoords.latitude, props.pickedCoords.longitude)
     : [35.0, 105.0]
   const initialZoom = props.pickedCoords ? 12 : 4
 
@@ -198,18 +281,12 @@ onMounted(() => {
     attributionControl: true,
   })
 
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-    attribution: '&copy; OpenStreetMap &copy; CARTO',
-    maxZoom: 19,
-  }).addTo(mapInstance)
-
+  applyTileLayer(activeTileId.value)
   overlayGroup = L.layerGroup().addTo(mapInstance)
 
   if (props.pickerMode) {
     mapInstance.on('click', (ev: L.LeafletMouseEvent) => {
-      const latitude = Number(ev.latlng.lat.toFixed(6))
-      const longitude = Number(ev.latlng.lng.toFixed(6))
-      emit('pick-coords', { latitude, longitude })
+      emit('pick-coords', fromMapLatLng(ev.latlng.lat, ev.latlng.lng))
     })
   }
 
@@ -232,7 +309,7 @@ watch(
     if (!id || !mapInstance) return
     const target = geoMoments.value.find((m) => m.id === id)
     if (target && target.latitude != null && target.longitude != null) {
-      mapInstance.flyTo([target.latitude, target.longitude], 11, { duration: 0.6 })
+      mapInstance.flyTo(toMapLatLng(target.latitude, target.longitude), 11, { duration: 0.6 })
     }
   },
 )
@@ -243,6 +320,7 @@ onUnmounted(() => {
     mapInstance.remove()
     mapInstance = null
   }
+  activeTileLayer = null
   overlayGroup = null
 })
 
@@ -260,6 +338,19 @@ defineExpose({
         <span>{{ geoMoments.length }} 个坐标节点已串联</span>
       </div>
       <div class="route-map-actions">
+        <div class="tile-switch" role="group" aria-label="底图切换">
+          <button
+            v-for="src in Object.values(TILE_SOURCES)"
+            :key="src.id"
+            type="button"
+            class="tile-btn"
+            :class="{ active: activeTileId === src.id }"
+            :data-testid="`tile-switch-${src.id}`"
+            @click="switchTileSource(src.id)"
+          >
+            {{ src.label }}
+          </button>
+        </div>
         <button
           v-if="geoMoments.length > 0"
           type="button"
@@ -281,8 +372,23 @@ defineExpose({
     </div>
 
     <div v-else class="route-map-picker-hint">
-      点击地图任意位置标记地点坐标
-      <span v-if="pickedCoords">（{{ pickedCoords.latitude.toFixed(4) }}, {{ pickedCoords.longitude.toFixed(4) }}）</span>
+      <span>
+        点击地图任意位置标记地点坐标
+        <span v-if="pickedCoords">（{{ pickedCoords.latitude.toFixed(4) }}, {{ pickedCoords.longitude.toFixed(4) }}）</span>
+      </span>
+      <div class="tile-switch" role="group" aria-label="底图切换">
+        <button
+          v-for="src in Object.values(TILE_SOURCES)"
+          :key="src.id"
+          type="button"
+          class="tile-btn"
+          :class="{ active: activeTileId === src.id }"
+          :data-testid="`tile-switch-${src.id}`"
+          @click="switchTileSource(src.id)"
+        >
+          {{ src.label }}
+        </button>
+      </div>
     </div>
 
     <div ref="mapEl" class="route-map-canvas" aria-label="时空轨迹地图"></div>
@@ -314,6 +420,7 @@ defineExpose({
 
 .route-map-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-sm);
@@ -344,6 +451,28 @@ defineExpose({
   gap: 6px;
 }
 
+.tile-switch {
+  display: inline-flex;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--color-surface-muted);
+}
+
+.tile-btn {
+  border: none;
+  background: transparent;
+  color: var(--color-ink-secondary);
+  padding: 3px 9px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.tile-btn.active {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
 .map-tool-btn {
   border: 1px solid var(--color-primary);
   background: var(--color-primary);
@@ -366,6 +495,10 @@ defineExpose({
 }
 
 .route-map-picker-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 8px 12px;
   font-size: var(--text-xs);
   color: var(--color-ink-secondary);

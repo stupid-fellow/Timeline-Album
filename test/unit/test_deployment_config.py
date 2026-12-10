@@ -443,7 +443,8 @@ def test_nginx_supports_2gb_streaming_upload_stream_token_hiding_and_leaflet_csp
     assert "access_log off;" in stream_body
     assert "proxy_buffering off;" in stream_body
     assert "media-src 'self' blob:" in nginx
-    assert "https://*.basemaps.cartocdn.com" in nginx
+    assert "https://server.arcgisonline.com" in nginx
+    assert "https://tile.openstreetmap.org" in nginx
 
 
 @pytest.mark.unit
