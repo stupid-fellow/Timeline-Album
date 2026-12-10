@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete, Edit, Location, MapLocation, Plus, Search, VideoPlay } from '@element-plus/icons-vue'
 import { deleteMoment, getMoments } from '../api/moments'
@@ -19,6 +20,7 @@ interface MonthGroup {
   mediaCount: number
 }
 
+const router = useRouter()
 const moments = ref<Moment[]>([])
 const years = ref<number[]>([])
 const recentLocations = ref<RecentLocation[]>([])
@@ -135,8 +137,16 @@ function openCreateModal() {
 }
 
 function openEditModal(m: Moment) {
+  if (m.source === 'trip_location' && m.trip_id) {
+    router.push(`/trips/${m.trip_id}/edit`)
+    return
+  }
   editingMoment.value = m
   uploadModalVisible.value = true
+}
+
+function goToTripDetail(tripId: number) {
+  router.push(`/trips/${tripId}`)
 }
 
 async function handleDelete(m: Moment) {
@@ -297,13 +307,29 @@ function openViewer(photos: Photo[], index: number) {
                       <el-icon><Location /></el-icon>
                       <span>{{ m.location_name || m.address }}</span>
                     </button>
+
+                    <button
+                      v-if="m.source === 'trip_location' && m.trip_id"
+                      type="button"
+                      class="trip-source-badge"
+                      :data-testid="`trip-badge-${m.trip_id}`"
+                      @click="goToTripDetail(m.trip_id)"
+                    >
+                      旅行 · {{ m.trip_title || '查看详情' }}
+                    </button>
                   </div>
 
                   <div class="moment-ops">
                     <button type="button" class="op-btn" aria-label="编辑节点" @click="openEditModal(m)">
                       <el-icon><Edit /></el-icon>
                     </button>
-                    <button type="button" class="op-btn op-btn--danger" aria-label="删除节点" @click="handleDelete(m)">
+                    <button
+                      v-if="m.source !== 'trip_location'"
+                      type="button"
+                      class="op-btn op-btn--danger"
+                      aria-label="删除节点"
+                      @click="handleDelete(m)"
+                    >
                       <el-icon><Delete /></el-icon>
                     </button>
                   </div>
@@ -689,6 +715,20 @@ function openViewer(photos: Photo[], index: number) {
 }
 
 .location-pill--geo:hover {
+  opacity: 0.88;
+}
+
+.trip-source-badge {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 35%, transparent);
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.trip-source-badge:hover {
   opacity: 0.88;
 }
 

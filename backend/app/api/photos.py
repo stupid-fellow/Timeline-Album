@@ -18,6 +18,7 @@ from app.models.trip import Trip
 from app.models.photo import Photo
 from app.models.user import User
 from app.schemas.photo import PhotoResponse
+from app.utils.exif import extract_photo_exif
 from app.utils.image import validate_image, save_image, delete_image_files
 from app.utils.upload import UploadSizeExceeded, read_upload_limited_sync
 from app.utils.storage import (
@@ -123,6 +124,7 @@ def upload_photo(
         logger.warning(f"照片上传失败: {exc} (filename: {file.filename})")
         raise HTTPException(status_code=400, detail=str(exc))
 
+    exif_meta = extract_photo_exif(file_bytes)
     photo = Photo(
         location_id=location_id,
         original_path=paths["original_path"],
@@ -130,6 +132,9 @@ def upload_photo(
         # PRD 12.4 的 VARCHAR(255)：入库前截断，SQLite 不强制 VARCHAR 长度（评审 M-13）
         file_name=(file.filename or "photo.jpg")[:255],
         file_size=len(file_bytes),
+        taken_at=exif_meta.taken_at,
+        latitude=exif_meta.latitude,
+        longitude=exif_meta.longitude,
     )
     db.add(photo)
     try:

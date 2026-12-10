@@ -376,3 +376,55 @@ class TestMomentsApi:
         ).json()
         assert p2["original_url"] != p1["original_url"]
         assert p2["thumbnail_url"] != p1["thumbnail_url"]
+
+
+    def test_moments_timeline_includes_trip_location_photos(
+        self, client, auth_headers, sample_trip_data, test_image_bytes, upload_dir
+    ):
+        """在「旅行」板块创建的地点与上传的照片应自动汇总进统一时光主轴，并按时间与普通节点串联。"""
+        # 1. 创建普通时光节点（2026-12-09）
+        m = client.post(
+            "/api/moments",
+            json={
+                "happened_at": "2026-12-09T09:00:00Z",
+                "location_name": "林芝 · 迎宾大道",
+                "latitude": 29.6321,
+                "longitude": 94.3717,
+            },
+            headers=auth_headers,
+        )
+        assert m.status_code == 201
+
+        # 2. 在「旅行」板块创建行程（2025-10-01）并给第一个地点上传照片
+        trip_resp = client.post("/api/trips", json=sample_trip_data, headers=auth_headers)
+        assert trip_resp.status_code == 201
+        trip_id = trip_resp.json()["id"]
+        trip_detail = client.get(f"/api/trips/{trip_id}", headers=auth_headers).json()
+        loc_id = trip_detail["locations"][0]["id"]
+        up = client.post(
+            f"/api/photos/upload/{loc_id}",
+            files={"file": ("trip_shot.jpg", test_image_bytes, "image/jpeg")},
+            headers=auth_headers,
+        )
+        assert up.status_code == 201
+
+        # 3. 查询统一时光主轴：应同时包含普通节点与旅行地点（含照片）且按时间倒序排列
+        lst = client.get("/api/moments", headers=auth_headers)
+        assert lst.status_code == 200
+        data = lst.json()
+        assert data["total"] == 3  # 1 moment + 2 trip locations
+        assert data["years"] == [2026, 2025]
+        assert data["items"][0]["source"] == "moment"
+        assert data["items"][0]["location_name"] == "林芝 · 迎宾大道"
+
+        trip_items = [i for i in data["items"] if i["source"] == "trip_location"]
+        assert len(trip_items) == 2
+        assert all(i["trip_id"] == trip_id and i["trip_title"] == "北京三日游" for i in trip_items)
+        with_photo = [i for i in trip_items if len(i["photos"]) == 1]
+        assert len(with_photo) == 1
+        assert with_photo[0]["location_name"] == "故宫博物院"
+        assert with_photo[0]["id"] < 0  # 负 ID 避免与 moment.id 冲突
+
+        # 按旅行标题关键字也能搜到
+        by_trip = client.get("/api/moments?q=北京三日游", headers=auth_headers).json()
+        assert by_trip["total"] == 2

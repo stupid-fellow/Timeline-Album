@@ -4,6 +4,15 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 
 enableAutoUnmount(afterEach)
 
+const mockRouterPush = vi.hoisted(() => vi.fn())
+vi.mock('vue-router', async (importOriginal) => {
+  const actual = await importOriginal<any>()
+  return {
+    ...actual,
+    useRouter: () => ({ push: mockRouterPush }),
+  }
+})
+
 const apiMocks = vi.hoisted(() => ({
   getMoments: vi.fn(),
   inspectExif: vi.fn(),
@@ -296,5 +305,51 @@ describe('MomentsTimelineView & MomentUploadModal', () => {
     await flushPromises()
     expect(apiMocks.reverseGeocode).toHaveBeenCalledWith(30.259, 120.148)
     expect(wrapper.get<HTMLInputElement>('[data-testid="location-name-input"]').element.value).toBe('白堤')
+  })
+
+  it('displays trip badge for synced trip_location items and routes edit to trip edit page', async () => {
+    apiMocks.getMoments.mockResolvedValueOnce({
+      data: {
+        items: [
+          {
+            id: -7,
+            source: 'trip_location',
+            trip_id: 3,
+            trip_title: '措木及日',
+            location_id: 7,
+            happened_at: '2026-11-08T12:00:00Z',
+            location_name: '措木及日游客中心',
+            address: '西藏自治区林芝市',
+            city: '林芝市',
+            province: '西藏自治区',
+            latitude: 29.680261,
+            longitude: 94.374678,
+            note: null,
+            created_at: '2026-11-08T12:00:00Z',
+            updated_at: '2026-11-08T12:00:00Z',
+            photos: [],
+          },
+        ],
+        total: 1,
+        years: [2026],
+        recent_locations: [],
+      },
+    })
+
+    const wrapper = mount(MomentsTimelineView, {
+      global: {
+        stubs: {
+          MomentRouteMap: MomentRouteMapStub,
+          AuthenticatedImage: AuthenticatedImageStub,
+          PhotoViewer: PhotoViewerStub,
+          ElIcon: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('措木及日')
+    await wrapper.get('[data-testid="trip-badge-3"]').trigger('click')
+    expect(mockRouterPush).toHaveBeenCalledWith('/trips/3')
   })
 })

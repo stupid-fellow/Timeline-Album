@@ -5,16 +5,17 @@ import logging
 import mimetypes
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
-from sqlalchemy import extract, or_
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.api.photos import photo_to_response
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user_id
+from app.models.location import Location
 from app.models.moment import Moment
 from app.models.photo import Photo
+from app.models.trip import Trip
 from app.models.user import User
 from app.schemas.moment import (
     ExifInspectResponse,
@@ -26,7 +27,6 @@ from app.schemas.moment import (
     RecentLocationResponse,
 )
 from app.schemas.photo import PhotoResponse
-from app.utils.escape import escape_like
 from app.utils.exif import extract_photo_exif
 from app.utils import geocoding
 from app.utils.image import delete_image_files, save_image, validate_image
@@ -130,6 +130,47 @@ async def inspect_exif(
     )
 
 
+def _trip_location_happened_at(loc: Location, trip: Trip) -> datetime:
+    taken_times = [p.taken_at for p in loc.photos if p.taken_at is not None]
+    if taken_times:
+        dt = min(taken_times)
+        return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+    # 使用 UTC 12:00 保证在东八区等全球主流时区里日期不会跨天偏移
+    return datetime(trip.start_date.year, trip.start_date.month, trip.start_date.day, 12, 0, tzinfo=timezone.utc)
+
+
+def _trip_location_to_response(loc: Location, trip: Trip, user_id: int, auth_version: int) -> MomentResponse:
+    happened = _trip_location_happened_at(loc, trip)
+    has_valid_coords = (
+        loc.latitude is not None
+        and loc.longitude is not None
+        and (abs(loc.latitude) > 1e-6 or abs(loc.longitude) > 1e-6)
+    )
+    created = loc.created_at or trip.created_at or happened
+    updated = trip.updated_at or created
+    return MomentResponse(
+        id=-loc.id,
+        source="trip_location",
+        trip_id=trip.id,
+        trip_title=trip.title,
+        location_id=loc.id,
+        happened_at=_iso_utc(happened),
+        location_name=loc.name or "",
+        address=loc.address or "",
+        city=loc.city or "",
+        province=loc.province or "",
+        latitude=loc.latitude if has_valid_coords else None,
+        longitude=loc.longitude if has_valid_coords else None,
+        note=loc.note,
+        created_at=_iso_utc(created),
+        updated_at=_iso_utc(updated),
+        photos=[
+            photo_to_response(p, user_id=user_id, auth_version=auth_version)
+            for p in loc.photos
+        ],
+    )
+
+
 @router.get("", response_model=MomentListResponse)
 def list_moments(
     q: str = Query(default="", max_length=100),
@@ -137,81 +178,103 @@ def list_moments(
     month: int | None = Query(default=None, ge=1, le=12),
     media_type: str = Query(default="all", pattern="^(all|image|video)$"),
     has_location: bool | None = Query(default=None),
+    include_trips: bool = Query(default=True),
     limit: int | None = Query(default=None, ge=1, le=2000),
     offset: int = Query(default=0, ge=0),
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
-    all_user_moments = (
+    auth_ver = _get_user_auth_version(db, user_id)
+
+    db_moments = (
         db.query(Moment)
+        .options(selectinload(Moment.photos))
         .filter(Moment.user_id == user_id)
         .order_by(Moment.happened_at.desc(), Moment.id.desc())
         .all()
     )
-    years = sorted({m.happened_at.year for m in all_user_moments}, reverse=True)
+    entries: list[tuple[datetime, MomentResponse]] = []
+    for m in db_moments:
+        dt = m.happened_at.replace(tzinfo=timezone.utc) if m.happened_at.tzinfo is None else m.happened_at.astimezone(timezone.utc)
+        entries.append((dt, _moment_to_response(m, user_id=user_id, auth_version=auth_ver)))
+
+    if include_trips:
+        trip_locations = (
+            db.query(Location)
+            .join(Trip, Location.trip_id == Trip.id)
+            .options(joinedload(Location.trip), selectinload(Location.photos))
+            .filter(Trip.user_id == user_id)
+            .all()
+        )
+        for loc in trip_locations:
+            trip = loc.trip
+            dt = _trip_location_happened_at(loc, trip)
+            entries.append((dt, _trip_location_to_response(loc, trip, user_id=user_id, auth_version=auth_ver)))
+
+    entries.sort(key=lambda item: (item[0], item[1].id), reverse=True)
+
+    years = sorted({dt.year for dt, _ in entries}, reverse=True)
 
     recent_locations: list[RecentLocationResponse] = []
     seen_loc: set[tuple[str, str]] = set()
-    for m in all_user_moments:
-        loc_name = (m.location_name or "").strip()
+    for _, item in entries:
+        loc_name = (item.location_name or "").strip()
         if not loc_name:
             continue
-        key = (loc_name, (m.address or "").strip())
+        key = (loc_name, (item.address or "").strip())
         if key in seen_loc:
             continue
         seen_loc.add(key)
         recent_locations.append(
             RecentLocationResponse(
                 location_name=loc_name,
-                address=m.address or "",
-                city=m.city or "",
-                province=m.province or "",
-                latitude=m.latitude,
-                longitude=m.longitude,
+                address=item.address or "",
+                city=item.city or "",
+                province=item.province or "",
+                latitude=item.latitude,
+                longitude=item.longitude,
             )
         )
         if len(recent_locations) >= 12:
             break
 
-    query = (
-        db.query(Moment)
-        .options(selectinload(Moment.photos))
-        .filter(Moment.user_id == user_id)
-    )
-    keyword = q.strip()
-    if keyword:
-        pattern = f"%{escape_like(keyword)}%"
-        query = query.filter(
-            or_(
-                Moment.location_name.ilike(pattern, escape="\\"),
-                Moment.address.ilike(pattern, escape="\\"),
-                Moment.city.ilike(pattern, escape="\\"),
-                Moment.province.ilike(pattern, escape="\\"),
-                Moment.note.ilike(pattern, escape="\\"),
-            )
-        )
-    if year is not None:
-        query = query.filter(extract("year", Moment.happened_at) == year)
-    if month is not None:
-        query = query.filter(extract("month", Moment.happened_at) == month)
-    if has_location is True:
-        query = query.filter(Moment.latitude.is_not(None), Moment.longitude.is_not(None))
-    elif has_location is False:
-        query = query.filter(or_(Moment.latitude.is_(None), Moment.longitude.is_(None)))
-    if media_type in ("image", "video"):
-        query = query.filter(Moment.photos.any(Photo.media_type == media_type))
+    keyword = q.strip().lower()
+    filtered: list[MomentResponse] = []
+    for dt, item in entries:
+        if keyword:
+            haystack = " ".join(
+                filter(
+                    None,
+                    [
+                        item.location_name,
+                        item.address,
+                        item.city,
+                        item.province,
+                        item.note,
+                        item.trip_title,
+                    ],
+                )
+            ).lower()
+            if keyword not in haystack:
+                continue
+        if year is not None and dt.year != year:
+            continue
+        if month is not None and dt.month != month:
+            continue
+        item_has_loc = item.latitude is not None and item.longitude is not None
+        if has_location is True and not item_has_loc:
+            continue
+        if has_location is False and item_has_loc:
+            continue
+        if media_type in ("image", "video"):
+            if not any(p.media_type == media_type for p in item.photos):
+                continue
+        filtered.append(item)
 
-    query = query.order_by(Moment.happened_at.desc(), Moment.id.desc())
-    total = query.count()
-    if offset:
-        query = query.offset(offset)
-    if limit is not None:
-        query = query.limit(limit)
-    moments = query.all()
-
-    auth_ver = _get_user_auth_version(db, user_id)
+    total = len(filtered)
+    sliced = filtered[offset : (offset + limit if limit is not None else None)]
     return MomentListResponse(
-        items=[_moment_to_response(m, user_id=user_id, auth_version=auth_ver) for m in moments],
+        items=sliced,
         total=total,
         years=years,
         recent_locations=recent_locations,

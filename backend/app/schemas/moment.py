@@ -115,6 +115,10 @@ class RecentLocationResponse(BaseModel):
 
 class MomentResponse(BaseModel):
     id: int
+    source: str = "moment"
+    trip_id: int | None = None
+    trip_title: str | None = None
+    location_id: int | None = None
     happened_at: str
     location_name: str
     address: str

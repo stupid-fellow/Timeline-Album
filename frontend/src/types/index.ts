@@ -66,6 +66,10 @@ export interface Photo {
 
 export interface Moment {
   id: number
+  source?: 'moment' | 'trip_location'
+  trip_id?: number | null
+  trip_title?: string | null
+  location_id?: number | null
   happened_at: string
   location_name: string
   address: string
