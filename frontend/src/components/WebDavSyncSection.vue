@@ -245,7 +245,7 @@ async function handleRestore() {
       </div>
       <p v-if="lastSyncMessage" class="status-msg">{{ lastSyncMessage }}</p>
       <p v-else class="status-msg status-msg--muted">
-        远端目录结构：<code>{{ remotePath || '/时光相册' }}/data/album_snapshot.json</code>（数据）与 <code>media/</code>（照片与视频）
+        远端目录结构：<code>{{ remotePath || '/时光相册' }}/photos/日期_地点/原图与视频</code>、<code>thumbnails/</code>（缩略图）与 <code>data/album_snapshot.json</code>（数据）
       </p>
     </div>
 

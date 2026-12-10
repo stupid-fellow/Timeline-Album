@@ -326,8 +326,101 @@ class WebDavClient:
         return resp.status_code in (200, 204, 404)
 
 
-def _serialize_photo_entry(photo: Photo) -> dict:
-    return {
+def _sanitize_path_segment(raw: str, fallback: str = "未命名", max_len: int = 80) -> str:
+    """将日期/地点/文件名清洗为跨平台（Windows/Linux/Alist/坚果云）安全的单级路径名。"""
+    cleaned = re.sub(r'[\\/:*?"<>|\r\n\t]+', "-", (raw or "").strip())
+    cleaned = re.sub(r"-{2,}", "-", cleaned)
+    cleaned = cleaned.strip(" .-")
+    if not cleaned or cleaned in (".", ".."):
+        return fallback
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len].rstrip(" .-") or fallback
+    return cleaned
+
+
+def _build_moment_folder_name(moment: Moment) -> str:
+    dated_photos = [p.taken_at for p in moment.photos if p.taken_at is not None]
+    if dated_photos:
+        day_str = min(dated_photos).strftime("%Y-%m-%d")
+    elif moment.happened_at is not None:
+        day_str = moment.happened_at.strftime("%Y-%m-%d")
+    else:
+        day_str = "未知日期"
+
+    loc_name = (moment.location_name or "").strip()
+    city = (moment.city or "").strip()
+    address = (moment.address or "").strip()
+    province = (moment.province or "").strip()
+
+    if loc_name:
+        place = f"{city}-{loc_name}" if (city and city not in loc_name) else loc_name
+    elif address:
+        place = address[:40]
+    elif city or province:
+        place = city or province
+    else:
+        place = "未标记地点"
+
+    return _sanitize_path_segment(f"{day_str}_{place}", fallback=day_str, max_len=80)
+
+
+def _build_trip_location_folder_name(trip: Trip, loc: Location) -> str:
+    dated_photos = [p.taken_at for p in loc.photos if p.taken_at is not None]
+    if dated_photos:
+        day_str = min(dated_photos).strftime("%Y-%m-%d")
+    elif trip.start_date is not None:
+        day_str = trip.start_date.isoformat()
+    else:
+        day_str = "未知日期"
+
+    title = (trip.title or "").strip()
+    loc_name = (loc.name or "").strip()
+    city = (loc.city or "").strip()
+
+    if title and loc_name and title not in loc_name:
+        place = f"{title}-{loc_name}"
+    else:
+        place = loc_name or title or city or "未标记地点"
+
+    return _sanitize_path_segment(f"{day_str}_{place}", fallback=day_str, max_len=80)
+
+
+def _allocate_remote_filename(
+    folder: str,
+    file_name: str,
+    original_path: str,
+    used_paths: set[str],
+) -> str:
+    """为同一「日期_地点」子文件夹内的文件分配安全且不重名的远端相对路径。"""
+    raw_name = (file_name or "").strip()
+    orig_suffix = Path(original_path).suffix.lower() if original_path else ""
+    if raw_name:
+        stem = Path(raw_name).stem
+        ext = Path(raw_name).suffix or orig_suffix
+    else:
+        stem = Path(original_path).stem or "media"
+        ext = orig_suffix
+
+    safe_stem = _sanitize_path_segment(stem, fallback="media", max_len=100)
+    safe_ext = re.sub(r'[^A-Za-z0-9.]+', "", ext)[:12]
+    if safe_ext and not safe_ext.startswith("."):
+        safe_ext = "." + safe_ext
+
+    candidate = f"photos/{folder}/{safe_stem}{safe_ext}"
+    seq = 2
+    while candidate.lower() in used_paths:
+        candidate = f"photos/{folder}/{safe_stem}_{seq}{safe_ext}"
+        seq += 1
+    used_paths.add(candidate.lower())
+    return candidate
+
+
+def _serialize_photo_entry(
+    photo: Photo,
+    remote_path: str | None = None,
+    remote_thumbnail_path: str | None = None,
+) -> dict:
+    entry = {
         "original_path": photo.original_path,
         "thumbnail_path": photo.thumbnail_path or "",
         "file_name": photo.file_name,
@@ -341,6 +434,11 @@ def _serialize_photo_entry(photo: Photo) -> dict:
         "sort_order": photo.sort_order or 0,
         "created_at": _iso_utc(photo.created_at),
     }
+    if remote_path:
+        entry["remote_path"] = remote_path
+    if remote_thumbnail_path:
+        entry["remote_thumbnail_path"] = remote_thumbnail_path
+    return entry
 
 
 def _safe_upload_path(rel_path: str) -> Path:
@@ -353,7 +451,8 @@ def _safe_upload_path(rel_path: str) -> Path:
 
 
 def build_album_snapshot(db: Session, user_id: int) -> tuple[dict, list[tuple[str, Path]]]:
-    """打包当前用户的全部时光节点、旅行、地点与照片/视频元数据及本地媒体路径列表。"""
+    """打包当前用户的全部时光节点、旅行、地点与照片/视频元数据，
+    并将原图/视频按「photos/日期_地点/原始文件名」组织、缩略图收纳至「thumbnails/」。"""
     moments = (
         db.query(Moment)
         .options(selectinload(Moment.photos))
@@ -369,26 +468,49 @@ def build_album_snapshot(db: Session, user_id: int) -> tuple[dict, list[tuple[st
         .all()
     )
 
+    # remote_rel_path -> local Path
     media_map: dict[str, Path] = {}
+    used_remote_paths: set[str] = set()
 
-    def _collect_media(photo: Photo) -> None:
-        for rel in (photo.original_path, photo.thumbnail_path):
-            if not rel:
-                continue
+    def _register_photo(photo: Photo, folder: str) -> dict:
+        remote_orig: str | None = None
+        remote_thumb: str | None = None
+
+        if photo.original_path:
             try:
-                norm = normalize_rel_path(rel)
-                if not norm or norm in media_map:
-                    continue
-                resolved = _safe_upload_path(norm)
-                if resolved.is_file():
-                    media_map[norm] = resolved
+                norm_orig = normalize_rel_path(photo.original_path)
+                resolved_orig = _safe_upload_path(norm_orig)
+                if resolved_orig.is_file():
+                    remote_orig = _allocate_remote_filename(
+                        folder,
+                        photo.file_name,
+                        norm_orig,
+                        used_remote_paths,
+                    )
+                    media_map[remote_orig] = resolved_orig
             except (UnsafeStoredPath, ValueError):
-                continue
+                pass
+
+        if photo.thumbnail_path:
+            try:
+                norm_thumb = normalize_rel_path(photo.thumbnail_path)
+                resolved_thumb = _safe_upload_path(norm_thumb)
+                if resolved_thumb.is_file():
+                    thumb_name = Path(norm_thumb).name
+                    remote_thumb = f"thumbnails/{thumb_name}"
+                    media_map[remote_thumb] = resolved_thumb
+            except (UnsafeStoredPath, ValueError):
+                pass
+
+        return _serialize_photo_entry(photo, remote_path=remote_orig, remote_thumbnail_path=remote_thumb)
 
     serialized_moments: list[dict] = []
     for m in moments:
-        for p in m.photos:
-            _collect_media(p)
+        folder = _build_moment_folder_name(m)
+        serialized_photos = [
+            _register_photo(p, folder)
+            for p in sorted(m.photos, key=lambda x: (x.sort_order or 0, x.id))
+        ]
         serialized_moments.append(
             {
                 "happened_at": _iso_utc(m.happened_at),
@@ -400,7 +522,7 @@ def build_album_snapshot(db: Session, user_id: int) -> tuple[dict, list[tuple[st
                 "longitude": m.longitude,
                 "note": m.note,
                 "created_at": _iso_utc(m.created_at),
-                "photos": [_serialize_photo_entry(p) for p in m.photos],
+                "photos": serialized_photos,
             }
         )
 
@@ -408,8 +530,11 @@ def build_album_snapshot(db: Session, user_id: int) -> tuple[dict, list[tuple[st
     for t in trips:
         locs = []
         for loc in sorted(t.locations, key=lambda x: (x.sort_order or 0, x.id)):
-            for p in loc.photos:
-                _collect_media(p)
+            folder = _build_trip_location_folder_name(t, loc)
+            serialized_photos = [
+                _register_photo(p, folder)
+                for p in sorted(loc.photos, key=lambda x: (x.sort_order or 0, x.id))
+            ]
             locs.append(
                 {
                     "name": loc.name,
@@ -420,7 +545,7 @@ def build_album_snapshot(db: Session, user_id: int) -> tuple[dict, list[tuple[st
                     "province": loc.province or "",
                     "note": loc.note,
                     "sort_order": loc.sort_order or 0,
-                    "photos": [_serialize_photo_entry(p) for p in loc.photos],
+                    "photos": serialized_photos,
                 }
             )
         serialized_trips.append(
@@ -434,7 +559,7 @@ def build_album_snapshot(db: Session, user_id: int) -> tuple[dict, list[tuple[st
         )
 
     snapshot = {
-        "schema_version": 2,
+        "schema_version": 3,
         "exported_at": _iso_utc(_utc_now()),
         "moments": serialized_moments,
         "trips": serialized_trips,
@@ -531,10 +656,9 @@ async def sync_user_to_webdav(
                 await client.ensure_dir("data")
 
                 if config.sync_media:
-                    await client.ensure_dir("media")
-                    for rel_path, local_path in media_files:
+                    for remote_rel, local_path in media_files:
                         stat = local_path.stat()
-                        prev = prev_manifest.get(rel_path)
+                        prev = prev_manifest.get(remote_rel)
                         if (
                             isinstance(prev, dict)
                             and prev.get("size") == stat.st_size
@@ -542,8 +666,8 @@ async def sync_user_to_webdav(
                         ):
                             skipped_files += 1
                             continue
-                        await client.put_file_stream(f"media/{rel_path}", local_path)
-                        new_manifest[rel_path] = {
+                        await client.put_file_stream(remote_rel, local_path)
+                        new_manifest[remote_rel] = {
                             "size": stat.st_size,
                             "mtime_ns": stat.st_mtime_ns,
                             "synced_at": _iso_utc(_utc_now()),
@@ -553,7 +677,12 @@ async def sync_user_to_webdav(
                     if config.sync_delete:
                         for stale_rel in list(new_manifest.keys()):
                             if stale_rel not in local_rel_set:
-                                await client.delete_path(f"media/{stale_rel}")
+                                delete_target = (
+                                    stale_rel
+                                    if stale_rel.startswith(("photos/", "thumbnails/", "media/"))
+                                    else f"media/{stale_rel}"
+                                )
+                                await client.delete_path(delete_target)
                                 del new_manifest[stale_rel]
                                 deleted_files += 1
 
@@ -678,19 +807,25 @@ async def restore_user_from_webdav(
                         for p in loc.photos:
                             existing_photo_paths.add(p.original_path)
 
-                async def _ensure_local_media(rel_path: str) -> bool:
+                async def _ensure_local_media(local_rel: str, remote_rel: str | None = None) -> bool:
                     nonlocal restored_media_files, skipped_media_files
-                    if not rel_path:
+                    if not local_rel:
                         return False
-                    norm = normalize_rel_path(rel_path)
+                    norm = normalize_rel_path(local_rel)
                     target = _safe_upload_path(norm)
                     if target.is_file():
                         skipped_media_files += 1
                         return True
-                    ok = await client.download_file_stream(f"media/{norm}", target)
-                    if ok:
-                        restored_media_files += 1
-                    return ok
+                    # 优先从新结构 photos/<日期_地点>/ 或 thumbnails/ 拉取，兼容旧版 media/ 备份
+                    candidates: list[str] = []
+                    if remote_rel:
+                        candidates.append(normalize_rel_path(remote_rel))
+                    candidates.append(f"media/{norm}")
+                    for candidate in candidates:
+                        if await client.download_file_stream(candidate, target):
+                            restored_media_files += 1
+                            return True
+                    return False
 
                 # 恢复 Moments 及其媒体
                 for m_data in snapshot.get("moments", []):
@@ -719,9 +854,9 @@ async def restore_user_from_webdav(
                         if not orig_rel:
                             continue
                         thumb_rel = normalize_rel_path(p_data.get("thumbnail_path") or "")
-                        await _ensure_local_media(orig_rel)
+                        await _ensure_local_media(orig_rel, p_data.get("remote_path"))
                         if thumb_rel:
-                            await _ensure_local_media(thumb_rel)
+                            await _ensure_local_media(thumb_rel, p_data.get("remote_thumbnail_path"))
                         if orig_rel not in existing_photo_paths:
                             db.add(
                                 Photo(
@@ -789,9 +924,9 @@ async def restore_user_from_webdav(
                             if not orig_rel:
                                 continue
                             thumb_rel = normalize_rel_path(p_data.get("thumbnail_path") or "")
-                            await _ensure_local_media(orig_rel)
+                            await _ensure_local_media(orig_rel, p_data.get("remote_path"))
                             if thumb_rel:
-                                await _ensure_local_media(thumb_rel)
+                                await _ensure_local_media(thumb_rel, p_data.get("remote_thumbnail_path"))
                             if orig_rel not in existing_photo_paths:
                                 db.add(
                                     Photo(

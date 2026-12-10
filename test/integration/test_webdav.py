@@ -226,7 +226,7 @@ class TestWebDavSyncApi:
             headers=auth_headers,
         ).json()
 
-        # 4. 首次同步：上传数据快照 + 2 组原图/缩略图（共 4 个媒体文件）
+        # 4. 首次同步：上传数据快照 + 按「日期_地点」子目录存放原图 + 单独 thumbnails 目录存放缩略图
         s1 = client.post("/api/webdav/sync", headers=auth_headers)
         assert s1.status_code == 200
         s1_data = s1.json()
@@ -241,6 +241,14 @@ class TestWebDavSyncApi:
         assert snap["moments"][0]["location_name"] == "林芝 · 迎宾大道"
         assert len(snap["trips"]) == 1
         assert snap["trips"][0]["title"] == "北京三日游"
+
+        # 验证原图落在「日期_地点」子文件夹下且保留原始文件名，缩略图单独落在 thumbnails/ 下
+        assert "/dav/时光相册/photos/2026-12-09_林芝 · 迎宾大道/linzhi.jpg" in fake.files
+        assert "/dav/时光相册/photos/2025-10-01_北京三日游-故宫博物院/palace.jpg" in fake.files
+        assert any(k.startswith("/dav/时光相册/thumbnails/") and k.endswith("_thumb.jpg") for k in fake.files)
+        assert not any(k.startswith("/dav/时光相册/media/") for k in fake.files)
+        assert snap["moments"][0]["photos"][0]["remote_path"] == "photos/2026-12-09_林芝 · 迎宾大道/linzhi.jpg"
+        assert snap["trips"][0]["locations"][0]["photos"][0]["remote_path"] == "photos/2025-10-01_北京三日游-故宫博物院/palace.jpg"
 
         # 5. 二次增量同步：无新增媒体时应跳过全部 4 个文件，绝不重复上传
         s2 = client.post("/api/webdav/sync", headers=auth_headers)
@@ -333,7 +341,7 @@ class TestWebDavSyncApi:
 
         async def flaky_handler(request: httpx.Request) -> httpx.Response:
             path = unquote(request.url.path)
-            if request.method.upper() == "PUT" and "/media/" in path:
+            if request.method.upper() == "PUT" and ("/photos/" in path or "/thumbnails/" in path):
                 if fail_always_suffix["suffix"] and path.endswith(fail_always_suffix["suffix"]):
                     return httpx.Response(500, text='{"error":"upstream disk quota exceeded"}')
                 if not transient_fired["done"]:
@@ -401,3 +409,56 @@ class TestWebDavSyncApi:
         assert s3.json()["status"] == "success"
         assert s3.json()["uploaded_files"] == 1
         assert s3.json()["skipped_files"] == 3
+
+    def test_duplicate_filenames_in_same_time_location_folder_are_deduplicated(
+        self, client, auth_headers, test_image_bytes, upload_dir, monkeypatch
+    ):
+        """同一时间+地址子文件夹下若存在两张同名文件，自动追加 _2 避免互相覆盖。"""
+        from app.api import webdav as webdav_api
+
+        fake = FakeWebDavServer(username="davuser", password="davpass")
+        monkeypatch.setattr(webdav_api, "_client_factory", fake.make_client_factory())
+
+        client.put(
+            "/api/webdav/config",
+            json={
+                "enabled": True,
+                "server_url": "https://dav.example.com/dav/",
+                "username": "davuser",
+                "password": "davpass",
+                "remote_path": "/时光相册",
+                "auto_sync_interval_minutes": 60,
+                "sync_on_change": True,
+                "sync_media": True,
+                "sync_delete": False,
+            },
+            headers=auth_headers,
+        )
+
+        mid = client.post(
+            "/api/moments",
+            json={
+                "happened_at": "2026-08-20T08:00:00Z",
+                "location_name": "西湖/苏堤:日落",
+                "city": "杭州市",
+            },
+            headers=auth_headers,
+        ).json()["id"]
+        client.post(
+            f"/api/moments/{mid}/photos",
+            files={"file": ("IMG_001.jpg", test_image_bytes, "image/jpeg")},
+            headers=auth_headers,
+        )
+        client.post(
+            f"/api/moments/{mid}/photos",
+            files={"file": ("IMG_001.jpg", test_image_bytes, "image/jpeg")},
+            headers=auth_headers,
+        )
+
+        res = client.post("/api/webdav/sync", headers=auth_headers)
+        assert res.status_code == 200
+        assert res.json()["status"] == "success"
+        # 非法路径字符 / : 被安全替换为 -，同名文件自动去重为 IMG_001.jpg 与 IMG_001_2.jpg
+        folder = "/dav/时光相册/photos/2026-08-20_杭州市-西湖-苏堤-日落"
+        assert f"{folder}/IMG_001.jpg" in fake.files
+        assert f"{folder}/IMG_001_2.jpg" in fake.files
