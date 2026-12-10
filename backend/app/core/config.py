@@ -39,7 +39,7 @@ class Settings(BaseSettings):
     MAX_MOMENT_IMAGE_SIZE: int = 0
     MAX_VIDEO_FILE_SIZE: int = 0
     MAX_IMPORT_SIZE: int = 1 * 1024 * 1024  # 1MB
-    THUMBNAIL_WIDTH: int = 300
+    THUMBNAIL_WIDTH: int = 600
     THUMBNAIL_QUALITY: int = 85
     MAX_IMAGE_PIXELS: int = 100_000_000
     MAX_ZIP_SIZE: int = 500 * 1024 * 1024  # 500MB

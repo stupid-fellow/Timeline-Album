@@ -80,11 +80,15 @@ def save_image(file_bytes: bytes, original_filename: str, max_size: int | None =
         # 方向存储，浏览器显示原图时会摆正，缩略图不摆正就会横置/倒置
         img = ImageOps.exif_transpose(img)
         img = img.convert("RGB")
-        width = settings.THUMBNAIL_WIDTH
-        ratio = width / img.width
-        # max(1,...) 兜底极端宽高比（如 600x1）：int 截断取 0 会让 resize 抛 ValueError
-        height = max(1, int(img.height * ratio))
-        thumb = img.resize((width, height), Image.LANCZOS)
+        target_width = settings.THUMBNAIL_WIDTH
+        if img.width > target_width:
+            ratio = target_width / img.width
+            # max(1,...) 兜底极端宽高比（如 600x1）：int 截断取 0 会让 resize 抛 ValueError
+            height = max(1, int(img.height * ratio))
+            thumb = img.resize((target_width, height), Image.LANCZOS)
+        else:
+            # 原图本身小于目标缩略图宽度时不强行放大
+            thumb = img.copy()
     except ValueError:
         # 输入校验类失败（扩展名不符等）：清理半成品后按 400 透出
         _cleanup_partial_upload(original_path, thumbnail_path)
@@ -96,7 +100,13 @@ def save_image(file_bytes: bytes, original_filename: str, max_size: int | None =
         raise ValueError("照片文件已损坏，无法解码") from exc
 
     try:
-        thumb.save(thumbnail_path, "JPEG", quality=settings.THUMBNAIL_QUALITY)
+        thumb.save(
+            thumbnail_path,
+            "JPEG",
+            quality=settings.THUMBNAIL_QUALITY,
+            optimize=True,
+            progressive=True,
+        )
     except Exception:
         # 缩略图写盘失败（磁盘满等基础设施错误）不是用户输入问题，
         # 清理半成品后按原样透出（500），日志里保留真实原因

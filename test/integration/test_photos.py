@@ -87,9 +87,9 @@ class TestUploadPhoto:
         """回归（评审 I-5）：带 EXIF 方向标签的照片，缩略图按摆正后的方向生成。"""
         _, loc_id = self._create_trip_with_location(client, auth_headers, sample_trip_data)
 
-        # 800x400 + 方向标签 6（应顺时针转 90° 显示，即 400x800）→ 缩略图应为 300x600
+        # 1600x800 + 方向标签 6（应顺时针转 90° 显示，即 800x1600）→ 600px 缩略图应为 600x1200
         buf = BytesIO()
-        img = Image.new("RGB", (800, 400), color="red")
+        img = Image.new("RGB", (1600, 800), color="red")
         exif = Image.Exif()
         exif[0x0112] = 6
         img.save(buf, format="JPEG", exif=exif)
@@ -103,7 +103,35 @@ class TestUploadPhoto:
 
         thumb = client.get(f"/api/photos/{upload.json()['id']}/thumbnail", headers=auth_headers)
         assert thumb.status_code == 200
-        assert Image.open(BytesIO(thumb.content)).size == (300, 600)
+        assert Image.open(BytesIO(thumb.content)).size == (600, 1200)
+
+    def test_thumbnail_defaults_to_600px_and_never_upscales_small_images(
+        self, client, auth_headers, sample_trip_data, upload_dir
+    ):
+        """2000x1500 照片缩略图宽度应为 600；200x150 小图不得被放大。"""
+        _, loc_id = self._create_trip_with_location(client, auth_headers, sample_trip_data)
+
+        big_buf = BytesIO()
+        Image.new("RGB", (2000, 1500), color="blue").save(big_buf, format="JPEG")
+        big_up = client.post(
+            f"/api/photos/upload/{loc_id}",
+            files={"file": ("big.jpg", big_buf.getvalue(), "image/jpeg")},
+            headers=auth_headers,
+        )
+        assert big_up.status_code == 201
+        big_thumb = client.get(f"/api/photos/{big_up.json()['id']}/thumbnail", headers=auth_headers)
+        assert Image.open(BytesIO(big_thumb.content)).size == (600, 450)
+
+        small_buf = BytesIO()
+        Image.new("RGB", (200, 150), color="green").save(small_buf, format="JPEG")
+        small_up = client.post(
+            f"/api/photos/upload/{loc_id}",
+            files={"file": ("small.jpg", small_buf.getvalue(), "image/jpeg")},
+            headers=auth_headers,
+        )
+        assert small_up.status_code == 201
+        small_thumb = client.get(f"/api/photos/{small_up.json()['id']}/thumbnail", headers=auth_headers)
+        assert Image.open(BytesIO(small_thumb.content)).size == (200, 150)
 
     def test_upload_rejects_content_extension_mismatch(self, client, auth_headers, sample_trip_data, test_webp_bytes, upload_dir):
         """回归（评审 M-11）：文件内容与扩展名不符（WebP 改名 .jpg）应 400。"""
