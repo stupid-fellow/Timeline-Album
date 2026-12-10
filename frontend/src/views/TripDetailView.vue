@@ -795,9 +795,10 @@ defineExpose({ refreshPhotos: loadPhotos })
 
 <style scoped>
 .detail-page {
-  max-width: 1120px;
+  width: 100%;
+  max-width: 1800px;
   margin: 0 auto;
-  padding: var(--space-lg) clamp(20px, 4vw, 48px) var(--space-3xl);
+  padding: var(--space-md) clamp(16px, 2.2vw, 40px) var(--space-2xl);
   outline: none;
 }
 

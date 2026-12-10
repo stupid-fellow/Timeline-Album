@@ -430,16 +430,17 @@ function openViewer(photos: Photo[], index: number) {
 
 <style scoped>
 .moments-page {
-  max-width: 1380px;
+  width: 100%;
+  max-width: 2200px;
   margin: 0 auto;
-  padding: var(--space-lg) var(--space-lg) var(--space-3xl);
+  padding: var(--space-md) clamp(16px, 2vw, 36px) var(--space-2xl);
   display: grid;
   grid-template-columns: 1fr;
-  gap: var(--space-xl);
+  gap: clamp(16px, 1.8vw, 28px);
 }
 
 .moments-page--split {
-  grid-template-columns: minmax(0, 1.15fr) minmax(340px, 0.85fr);
+  grid-template-columns: minmax(0, 1.35fr) minmax(380px, 0.9fr);
 }
 
 @media (max-width: 1023px) {
@@ -542,16 +543,19 @@ function openViewer(photos: Photo[], index: number) {
 }
 
 .filter-bar {
-  margin-top: var(--space-md);
-  margin-bottom: var(--space-lg);
+  margin-top: 12px;
+  margin-bottom: 18px;
   display: flex;
-  flex-direction: column;
-  gap: 10px;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
 }
 
 .search-box {
   position: relative;
-  max-width: 420px;
+  flex: 1 1 240px;
+  max-width: 360px;
 }
 
 .search-ico {
@@ -602,7 +606,7 @@ function openViewer(photos: Photo[], index: number) {
 }
 
 .month-section {
-  margin-bottom: var(--space-xl);
+  margin-bottom: var(--space-lg);
 }
 
 .month-heading {
@@ -792,16 +796,28 @@ function openViewer(photos: Photo[], index: number) {
 .media-grid {
   margin-top: 12px;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
   gap: 8px;
 }
 
 .media-grid--one {
-  grid-template-columns: minmax(0, 420px);
+  grid-template-columns: minmax(0, 460px);
 }
 
 .media-grid--two {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 340px));
+}
+
+@media (max-width: 640px) {
+  .media-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .media-grid--one {
+    grid-template-columns: 1fr;
+  }
+  .media-grid--two {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .media-tile {
@@ -877,8 +893,8 @@ function openViewer(photos: Photo[], index: number) {
 
 .map-sticky-frame {
   position: sticky;
-  top: 84px;
-  height: calc(100vh - 112px);
+  top: 76px;
+  height: calc(100vh - 96px);
 }
 
 .error-panel {

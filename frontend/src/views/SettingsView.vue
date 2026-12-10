@@ -544,9 +544,10 @@ const railItems = [
 
 <style scoped>
 .settings-page {
-  max-width: 1080px;
+  width: 100%;
+  max-width: 1480px;
   margin: 0 auto;
-  padding: var(--space-2xl) clamp(16px, 3vw, 40px) var(--space-3xl);
+  padding: var(--space-lg) clamp(16px, 2.2vw, 40px) var(--space-2xl);
 }
 
 /* ========== 页头 ========== */
@@ -581,7 +582,7 @@ const railItems = [
 .settings-layout {
   display: grid;
   grid-template-columns: 148px minmax(0, 1fr);
-  gap: var(--space-2xl);
+  gap: var(--space-xl);
   align-items: start;
 }
 
@@ -617,7 +618,7 @@ const railItems = [
   display: flex;
   flex-direction: column;
   gap: var(--space-lg);
-  max-width: 760px;
+  max-width: 1040px;
 }
 
 /* ========== 分节卡片 ========== */

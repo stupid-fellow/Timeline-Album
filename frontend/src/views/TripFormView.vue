@@ -844,9 +844,10 @@ async function handleSave() {
 
 <style scoped>
 .form-page {
-  max-width: 1080px;
+  width: 100%;
+  max-width: 1480px;
   margin: 0 auto;
-  padding: var(--space-2xl) clamp(16px, 3vw, 40px) var(--space-3xl);
+  padding: var(--space-lg) clamp(16px, 2.2vw, 40px) var(--space-2xl);
 }
 
 /* ========== 页头 ========== */
@@ -948,7 +949,7 @@ async function handleSave() {
 }
 
 .trip-form {
-  max-width: 640px;
+  max-width: 920px;
 }
 
 /* ========== POI 搜索 ========== */

@@ -362,9 +362,10 @@ function durationLabel(start: string, end: string) {
 
 <style scoped>
 .trips-page {
-  max-width: 1240px;
+  width: 100%;
+  max-width: 2200px;
   margin: 0 auto;
-  padding: var(--space-2xl) clamp(20px, 4vw, 56px) var(--space-3xl);
+  padding: var(--space-lg) clamp(16px, 2.2vw, 40px) var(--space-2xl);
 }
 
 /* ========== 页头 ========== */
@@ -372,10 +373,10 @@ function durationLabel(start: string, end: string) {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: var(--space-lg);
-  padding-bottom: var(--space-lg);
+  gap: var(--space-md);
+  padding-bottom: var(--space-md);
   border-bottom: 1px solid var(--color-border);
-  margin-bottom: var(--space-lg);
+  margin-bottom: var(--space-md);
 }
 
 .page-kicker {
@@ -740,8 +741,8 @@ function durationLabel(start: string, end: string) {
 .trips-grid {
   list-style: none;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: var(--space-lg);
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: var(--space-md);
 }
 
 .trip-card {
@@ -941,12 +942,6 @@ function durationLabel(start: string, end: string) {
 }
 
 /* ========== 响应式 ========== */
-@media (max-width: 1280px) {
-  .trips-grid {
-    grid-template-columns: repeat(2, 1fr);
-  }
-}
-
 @media (max-width: 768px) {
   .trips-page {
     padding: var(--space-lg) var(--space-md) var(--space-2xl);

@@ -143,9 +143,10 @@ function goToDetail(id: number) {
 
 <style scoped>
 .timeline-page {
-  max-width: 860px;
+  width: 100%;
+  max-width: 1400px;
   margin: 0 auto;
-  padding: var(--space-2xl) var(--space-lg) var(--space-3xl);
+  padding: var(--space-lg) clamp(16px, 2.2vw, 40px) var(--space-2xl);
 }
 
 /* ========== 页头 ========== */
