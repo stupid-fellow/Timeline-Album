@@ -22,7 +22,7 @@ services:
   backend:
     build: ./backend
     ports:
-      - "8002:8000"
+      - "127.0.0.1:8002:8000"
     volumes:
       - ${FOOTPRINT_DATA_DIR:-./data}:/app/footprint-data
     environment:
