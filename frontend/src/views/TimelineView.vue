@@ -214,19 +214,15 @@ function goToDetail(id: number) {
 
 .year-heading {
   position: sticky;
-  top: 64px;
-  z-index: 5;
+  top: 0;
+  z-index: 6;
   display: flex;
   align-items: baseline;
   gap: var(--space-md);
-  padding: var(--space-md) 0;
-  margin-bottom: var(--space-md);
-  background: linear-gradient(
-    to bottom,
-    var(--color-canvas) 0%,
-    var(--color-canvas) 82%,
-    transparent 100%
-  );
+  padding: 12px 4px;
+  margin: 0 -4px var(--space-md);
+  background: var(--color-canvas);
+  border-bottom: 1px solid var(--color-border);
   animation: riseIn var(--dur-slow) var(--ease-out) both;
 }
 

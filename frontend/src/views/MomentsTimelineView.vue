@@ -611,14 +611,15 @@ function openViewer(photos: Photo[], index: number) {
 
 .month-heading {
   position: sticky;
-  top: 64px;
-  z-index: 5;
+  top: 0;
+  z-index: 6;
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  padding: 8px 0 10px;
-  background: color-mix(in srgb, var(--color-canvas) 94%, transparent);
-  backdrop-filter: blur(6px);
+  padding: 10px 4px;
+  margin: 0 -4px 12px;
+  background: var(--color-canvas);
+  border-bottom: 1px solid var(--color-border);
 }
 
 .month-label {
@@ -893,8 +894,8 @@ function openViewer(photos: Photo[], index: number) {
 
 .map-sticky-frame {
   position: sticky;
-  top: 76px;
-  height: calc(100vh - 96px);
+  top: 16px;
+  height: calc(100vh - 64px - 32px);
 }
 
 .error-panel {

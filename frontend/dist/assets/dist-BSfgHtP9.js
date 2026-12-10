@@ -1,0 +1,1 @@
+export{g as javascript}from"./TripFormView-BWgGD0YS.js";

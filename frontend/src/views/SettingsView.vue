@@ -601,7 +601,7 @@ const railItems = [
 
 .section-rail {
   position: sticky;
-  top: 88px;
+  top: 24px;
   display: flex;
   flex-direction: column;
   gap: 4px;
