@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { onScopeDispose, ref } from 'vue'
-import { login as loginApi, register as registerApi } from '../api/auth'
+import { login as loginApi, register as registerApi, setupAccount as setupAccountApi } from '../api/auth'
 import router from '../router'
 import { AUTH_INVALIDATED_EVENT, invalidateAuthSession, markLogoutNavigation, clearLogoutNavigation } from '../utils/authSession'
 import { clearPrivateCaches } from '../utils/pwa'
@@ -36,6 +36,15 @@ export const useAuthStore = defineStore('auth', () => {
     router.push('/')
   }
 
+  async function setup(username: string, password: string) {
+    const { data } = await setupAccountApi(username, password)
+    token.value = data.access_token
+    localStorage.setItem('token', data.access_token)
+    isLoggedIn.value = true
+    void clearPrivateCaches()
+    router.push('/')
+  }
+
   async function register(username: string, password: string) {
     await registerApi(username, password)
   }
@@ -54,5 +63,5 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  return { token, isLoggedIn, login, register, logout }
+  return { token, isLoggedIn, login, setup, register, logout }
 })

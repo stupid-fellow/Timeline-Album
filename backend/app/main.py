@@ -1,12 +1,15 @@
 import math
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.orm import Session
 
 from app.core.config import settings, validate_jwt_secret
+from app.core.database import get_db
 from app.core.migrations import run_startup_migrations
+from app.models.user import User
 from app.utils.zip_utils import cleanup_stale_temp_zips
 from app.api import auth, trips, photos, shares, stats, timeline, export_import, amap, account, search, moments, webdav
 
@@ -129,13 +132,14 @@ def health():
 
 
 @app.get("/api/config")
-def get_config():
+def get_config(db: Session = Depends(get_db)):
     """Return the public browser-side map and upload capability configuration."""
     return {
         "amap_key": settings.AMAP_KEY,
         "amap_security_code": settings.AMAP_SECURITY_CODE,
         "amap_configured": bool(settings.AMAP_KEY),
         "allow_registration": settings.ALLOW_REGISTRATION,
+        "needs_setup": db.query(User.id).first() is None,
         "max_image_size": settings.MAX_MOMENT_IMAGE_SIZE,
         "max_video_size": settings.MAX_VIDEO_FILE_SIZE,
     }

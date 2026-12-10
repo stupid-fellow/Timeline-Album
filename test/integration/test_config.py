@@ -14,7 +14,8 @@ def test_public_map_config_includes_security_code(client, monkeypatch):
     assert body["amap_key"] == "test-map-key"
     assert body["amap_security_code"] == ""
     assert body["amap_configured"] is True
-    assert body["allow_registration"] is True
+    assert body["allow_registration"] is False
+    assert body["needs_setup"] is True
     assert body["max_image_size"] == settings.MAX_MOMENT_IMAGE_SIZE
     assert body["max_video_size"] == settings.MAX_VIDEO_FILE_SIZE
 

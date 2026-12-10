@@ -302,7 +302,8 @@ class TestMomentsApi:
 
         status_resp = client.get("/api/auth/registration-status")
         assert status_resp.status_code == 200
-        assert status_resp.json() == {"allow_registration": False}
+        assert status_resp.json()["allow_registration"] is False
+        assert status_resp.json()["needs_setup"] is True
 
         cfg_resp = client.get("/api/config")
         assert cfg_resp.status_code == 200

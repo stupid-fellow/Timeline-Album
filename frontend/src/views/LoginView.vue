@@ -1,24 +1,34 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
-import { getRegistrationStatus } from '../api/config'
+import { getSetupStatus } from '../api/auth'
 import { ElMessage } from 'element-plus'
 import TypewriterText from '../components/TypewriterText.vue'
 
 const auth = useAuthStore()
-type AccountTab = 'login' | 'register'
-const activeTab = ref<AccountTab>('login')
-const allowRegistration = ref(true)
-const loginTabRef = ref<HTMLButtonElement | null>(null)
-const registerTabRef = ref<HTMLButtonElement | null>(null)
+const route = useRoute()
+const router = useRouter()
+
+const checkingStatus = ref(true)
+const needsSetup = ref(false)
 
 onMounted(async () => {
   try {
-    const status = await getRegistrationStatus()
-    allowRegistration.value = status.allow_registration
-    if (!allowRegistration.value) activeTab.value = 'login'
+    const { data } = await getSetupStatus()
+    needsSetup.value = Boolean(data.needs_setup)
+    if (needsSetup.value) {
+      document.title = '初次安装 · 时光相册'
+      if (route.path !== '/setup') {
+        void router.replace('/setup')
+      }
+    } else if (route.path === '/setup') {
+      void router.replace('/login')
+    }
   } catch {
-    // 网络异常或测试环境未 mock 时保持默认，由后端最终兜底
+    needsSetup.value = false
+  } finally {
+    checkingStatus.value = false
   }
 })
 
@@ -34,32 +44,8 @@ const HOME_AMAP_URL =
   `&name=${encodeURIComponent(HOME_MARKER.name)}&src=footprint&coordinate=gaofen&callnative=1`
 
 const loginForm = ref({ username: '', password: '' })
-const registerForm = ref({ username: '', password: '', confirmPassword: '' })
+const setupForm = ref({ username: '', password: '', confirmPassword: '' })
 const loading = ref(false)
-
-function focusTab(tab: AccountTab) {
-  activeTab.value = tab
-  nextTick(() => {
-    const target = tab === 'login' ? loginTabRef.value : registerTabRef.value
-    target?.focus()
-  })
-}
-
-function handleTabKeydown(event: KeyboardEvent) {
-  if (!allowRegistration.value) return
-  let target: AccountTab | null = null
-  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-    target = activeTab.value === 'login' ? 'register' : 'login'
-  } else if (event.key === 'Home') {
-    target = 'login'
-  } else if (event.key === 'End') {
-    target = 'register'
-  }
-
-  if (!target) return
-  event.preventDefault()
-  focusTab(target)
-}
 
 async function handleLogin() {
   if (!loginForm.value.username || !loginForm.value.password) {
@@ -76,22 +62,29 @@ async function handleLogin() {
   }
 }
 
-async function handleRegister() {
-  if (!registerForm.value.username || !registerForm.value.password) {
+async function handleSetup() {
+  const username = setupForm.value.username.trim()
+  const password = setupForm.value.password
+  if (!username || !password) {
     ElMessage.warning('请填写用户名和密码')
     return
   }
-  if (registerForm.value.password !== registerForm.value.confirmPassword) {
+  if (username.length < 3 || username.length > 50) {
+    ElMessage.warning('用户名长度需在 3–50 个字符之间')
+    return
+  }
+  if (password.length < 6) {
+    ElMessage.warning('密码长度至少 6 位')
+    return
+  }
+  if (password !== setupForm.value.confirmPassword) {
     ElMessage.warning('两次输入的密码不一致')
     return
   }
   loading.value = true
   try {
-    await auth.register(registerForm.value.username, registerForm.value.password)
-    ElMessage.success('已注册，请登录')
-    activeTab.value = 'login'
-    loginForm.value.username = registerForm.value.username
-    loginForm.value.password = ''
+    await auth.setup(username, password)
+    ElMessage.success('账户初始化完成，欢迎使用时光相册')
   } catch {
     // error handled by interceptor
   } finally {
@@ -133,124 +126,113 @@ async function handleRegister() {
     </div>
 
     <main class="login-shell">
-      <section class="login-panel" aria-label="账户登录与注册">
-        <div class="login-tabs" role="tablist" aria-label="账户操作">
-          <button
-            ref="loginTabRef"
-            :class="['tab-btn', { active: activeTab === 'login' }]"
-            type="button"
-            role="tab"
-            id="login-tab"
-            aria-controls="login-panel"
-            :aria-selected="activeTab === 'login'"
-            :tabindex="activeTab === 'login' ? 0 : -1"
-            @click="activeTab = 'login'"
-            @keydown="handleTabKeydown"
-          >登录</button>
-          <button
-            v-if="allowRegistration"
-            ref="registerTabRef"
-            :class="['tab-btn', { active: activeTab === 'register' }]"
-            type="button"
-            role="tab"
-            id="register-tab"
-            aria-controls="register-panel"
-            :aria-selected="activeTab === 'register'"
-            :tabindex="activeTab === 'register' ? 0 : -1"
-            @click="activeTab = 'register'"
-            @keydown="handleTabKeydown"
-          >注册</button>
-        </div>
+      <section class="login-panel" :aria-label="needsSetup ? '初次安装账户初始化' : '私人账户登录'">
+        <div v-if="checkingStatus" class="status-checking" aria-live="polite">正在检查系统状态...</div>
 
-        <form
-          v-if="activeTab === 'login'"
-          id="login-panel"
-          class="login-form"
-          role="tabpanel"
-          aria-labelledby="login-tab"
-          @submit.prevent="handleLogin"
-        >
-          <div class="form-group">
-            <label class="form-label" for="login-username">用户名</label>
-            <input
-              id="login-username"
-              v-model="loginForm.username"
-              name="username"
-              type="text"
-              class="form-input"
-              placeholder="请输入用户名"
-              autocomplete="username"
-            />
+        <!-- 初次安装：一次性设置管理员账户与密码 -->
+        <template v-else-if="needsSetup">
+          <div class="panel-heading">
+            <span class="setup-pill">初次安装引导</span>
+            <h2 class="panel-title">设置管理员账户</h2>
+            <p class="panel-desc">
+              欢迎首次启动时光相册。请设置专属用户名与登录密码，完成后将自动关闭账户创建入口，仅限本人登录。
+            </p>
           </div>
-          <div class="form-group">
-            <label class="form-label" for="login-password">密码</label>
-            <input
-              id="login-password"
-              v-model="loginForm.password"
-              name="password"
-              type="password"
-              class="form-input"
-              placeholder="请输入密码"
-              autocomplete="current-password"
-            />
-          </div>
-          <button type="submit" class="submit-btn" :disabled="loading">
-            <span v-if="loading" class="btn-loading" aria-hidden="true"></span>
-            <span v-if="loading" class="visually-hidden">正在登录</span>
-            <span v-else>登录</span>
-          </button>
-        </form>
 
-        <form
-          v-else
-          id="register-panel"
-          class="login-form"
-          role="tabpanel"
-          aria-labelledby="register-tab"
-          @submit.prevent="handleRegister"
-        >
-          <div class="form-group">
-            <label class="form-label" for="register-username">用户名</label>
-            <input
-              id="register-username"
-              v-model="registerForm.username"
-              name="username"
-              type="text"
-              class="form-input"
-              placeholder="3-50个字符，字母数字下划线"
-              autocomplete="username"
-            />
+          <form
+            id="setup-panel"
+            class="login-form"
+            data-testid="setup-form"
+            @submit.prevent="handleSetup"
+          >
+            <div class="form-group">
+              <label class="form-label" for="setup-username">用户名</label>
+              <input
+                id="setup-username"
+                v-model="setupForm.username"
+                name="username"
+                type="text"
+                class="form-input"
+                placeholder="3–50 位字母、数字或下划线"
+                autocomplete="username"
+              />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="setup-password">登录密码</label>
+              <input
+                id="setup-password"
+                v-model="setupForm.password"
+                name="password"
+                type="password"
+                class="form-input"
+                placeholder="至少 6 位"
+                autocomplete="new-password"
+              />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="setup-password-confirm">确认密码</label>
+              <input
+                id="setup-password-confirm"
+                v-model="setupForm.confirmPassword"
+                name="password-confirm"
+                type="password"
+                class="form-input"
+                placeholder="再次输入密码"
+                autocomplete="new-password"
+              />
+            </div>
+            <button type="submit" class="submit-btn" :disabled="loading">
+              <span v-if="loading" class="btn-loading" aria-hidden="true"></span>
+              <span v-if="loading" class="visually-hidden">正在初始化账户</span>
+              <span v-else>完成设置并进入相册</span>
+            </button>
+          </form>
+        </template>
+
+        <!-- 常规启动：仅提供登录（已取消公开注册） -->
+        <template v-else>
+          <div class="panel-heading">
+            <h2 class="panel-title">登录</h2>
+            <p class="panel-desc">请使用你的私人时光相册账号登录。</p>
           </div>
-          <div class="form-group">
-            <label class="form-label" for="register-password">密码</label>
-            <input
-              id="register-password"
-              v-model="registerForm.password"
-              name="password"
-              type="password"
-              class="form-input"
-              placeholder="至少6位"
-              autocomplete="new-password"
-            />
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="register-password-confirm">确认密码</label>
-            <input
-              id="register-password-confirm"
-              v-model="registerForm.confirmPassword"
-              name="password-confirm"
-              type="password"
-              class="form-input"
-              placeholder="再次输入密码"
-              autocomplete="new-password"
-            />
-          </div>
-          <button type="submit" class="submit-btn" :disabled="loading">
-            <span v-if="loading" class="btn-loading" aria-hidden="true"></span>
-            <span v-if="loading" class="visually-hidden">正在注册</span>
-            <span v-else>注册</span>
-          </button>
-        </form>
+
+          <form
+            id="login-panel"
+            class="login-form"
+            data-testid="login-form"
+            @submit.prevent="handleLogin"
+          >
+            <div class="form-group">
+              <label class="form-label" for="login-username">用户名</label>
+              <input
+                id="login-username"
+                v-model="loginForm.username"
+                name="username"
+                type="text"
+                class="form-input"
+                placeholder="请输入用户名"
+                autocomplete="username"
+              />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="login-password">密码</label>
+              <input
+                id="login-password"
+                v-model="loginForm.password"
+                name="password"
+                type="password"
+                class="form-input"
+                placeholder="请输入密码"
+                autocomplete="current-password"
+              />
+            </div>
+            <button type="submit" class="submit-btn" :disabled="loading">
+              <span v-if="loading" class="btn-loading" aria-hidden="true"></span>
+              <span v-if="loading" class="visually-hidden">正在登录</span>
+              <span v-else>登录</span>
+            </button>
+          </form>
+        </template>
       </section>
     </main>
   </div>
@@ -537,5 +519,42 @@ async function handleRegister() {
   .form-input {
     height: 48px;
   }
+}
+
+.status-checking {
+  padding: var(--space-xl) 0;
+  text-align: center;
+  font-size: var(--text-sm);
+  color: var(--color-ink-muted);
+}
+
+.panel-heading {
+  margin-bottom: var(--space-lg);
+}
+
+.setup-pill {
+  display: inline-block;
+  margin-bottom: var(--space-sm);
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  font-size: var(--text-xs);
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0.08em;
+}
+
+.panel-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: var(--text-xl);
+  color: var(--color-ink);
+}
+
+.panel-desc {
+  margin: var(--space-xs) 0 0;
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  color: var(--color-ink-secondary);
 }
 </style>

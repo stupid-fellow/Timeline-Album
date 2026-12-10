@@ -1,5 +1,6 @@
 import logging
 import secrets
+import threading
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.exc import IntegrityError
@@ -39,20 +40,58 @@ logger = logging.getLogger(__name__)
 # 一次等价校验，抹平与「用户存在但密码错误」路径的响应时间差，
 # 防止用计时法枚举用户名（评审 R1-5）
 _DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(16))
+_setup_lock = threading.Lock()
 
 router = APIRouter(prefix="/api/auth", tags=["认证"])
 
 
+def _needs_initial_setup(db: Session) -> bool:
+    return db.query(User.id).first() is None
+
+
+@router.get("/setup-status")
+def setup_status(db: Session = Depends(get_db)):
+    """返回系统是否处于初次安装状态（无任何账户）及注册开关状态。"""
+    return {
+        "needs_setup": _needs_initial_setup(db),
+        "allow_registration": settings.ALLOW_REGISTRATION,
+    }
+
+
 @router.get("/registration-status")
-def registration_status():
-    """返回当前是否允许新用户注册（公开只读，不泄露任何密钥）。"""
-    return {"allow_registration": settings.ALLOW_REGISTRATION}
+def registration_status(db: Session = Depends(get_db)):
+    """兼容端点：返回当前初始化状态与注册开关（公开只读，不泄露密钥）。"""
+    return {
+        "allow_registration": settings.ALLOW_REGISTRATION,
+        "needs_setup": _needs_initial_setup(db),
+    }
+
+
+@router.post("/setup", response_model=TokenResponse)
+def initial_setup(req: RegisterRequest, db: Session = Depends(get_db)):
+    """初次安装一次性账户初始化：仅当数据库无任何用户时允许创建首个管理员账户并自动签发令牌。"""
+    with _setup_lock:
+        if not _needs_initial_setup(db):
+            raise HTTPException(status_code=403, detail="系统已完成初始化，不再开放账户创建")
+
+        user = User(username=req.username, password_hash=hash_password(req.password))
+        db.add(user)
+        try:
+            db.flush()
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise HTTPException(status_code=403, detail="系统已完成初始化，不再开放账户创建")
+        db.refresh(user)
+
+    token = create_access_token(user.id, user.auth_version)
+    return TokenResponse(access_token=token)
 
 
 @router.post("/register")
 def register(req: RegisterRequest, request: Request, db: Session = Depends(get_db)):
     if not settings.ALLOW_REGISTRATION:
-        raise HTTPException(status_code=403, detail="当前已关闭新用户注册")
+        raise HTTPException(status_code=403, detail="已关闭公开注册，初次安装请使用初始化账户设置页面")
     ip = request.client.host
     check_register_rate(ip)
 

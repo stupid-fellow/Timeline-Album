@@ -1,27 +1,31 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
-// Mock router
-const mockPush = vi.fn()
+const { mockPush, mockReplace, mockRoute } = vi.hoisted(() => ({
+  mockPush: vi.fn(),
+  mockReplace: vi.fn(),
+  mockRoute: { path: '/login' },
+}))
+
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: mockPush }),
+  useRouter: () => ({ push: mockPush, replace: mockReplace }),
+  useRoute: () => mockRoute,
   createRouter: vi.fn(() => ({ beforeEach: vi.fn() })),
   createWebHistory: vi.fn(),
 }))
 
 vi.mock('../../router', () => ({
-  default: { push: vi.fn() },
+  default: { push: mockPush, replace: mockReplace, currentRoute: { value: { meta: {} } } },
 }))
 
-// Mock API
 vi.mock('../../api/auth', () => ({
-  loginApi: vi.fn(),
-  registerApi: vi.fn(),
+  login: vi.fn(),
+  register: vi.fn(),
+  setupAccount: vi.fn(),
+  getSetupStatus: vi.fn(),
 }))
 
-// Mock Element Plus message
 vi.mock('element-plus', async (importOriginal) => {
   const actual = await importOriginal<any>()
   return {
@@ -29,100 +33,86 @@ vi.mock('element-plus', async (importOriginal) => {
     ElMessage: {
       success: vi.fn(),
       error: vi.fn(),
+      warning: vi.fn(),
     },
   }
 })
 
+import { getSetupStatus, setupAccount } from '../../api/auth'
+import { ElMessage } from 'element-plus'
 import LoginView from '../../views/LoginView.vue'
 
 describe('LoginView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
+    localStorage.clear()
+    mockRoute.path = '/login'
+    vi.mocked(getSetupStatus).mockResolvedValue({
+      data: { needs_setup: false, allow_registration: false },
+    } as any)
   })
 
-  it('renders login form by default', () => {
+  it('renders only the login form (no registration tab) after initial setup is complete', async () => {
     const wrapper = mount(LoginView, {
       global: { stubs: { ElMessage: true } },
     })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="login-form"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="setup-form"]').exists()).toBe(false)
+    expect(wrapper.findAll('[role="tab"]')).toHaveLength(0)
     expect(wrapper.text()).toContain('登录')
-  })
-
-  it('exposes the home coordinate easter egg linking to an AMap marker for Guoyuan Road', () => {
-    const wrapper = mount(LoginView, {
-      global: { stubs: { ElMessage: true } },
-    })
-    const link = wrapper.find('a.field-coordinate')
-    expect(link.exists()).toBe(true)
-    expect(link.text()).toBe('32.0983 N · 118.2732 E')
-
-    const href = link.attributes('href') ?? ''
-    expect(href).toContain('https://uri.amap.com/marker?')
-    expect(href).toContain('position=118.273211,32.098298')
-    expect(href).toContain(encodeURIComponent('果园路'))
-    expect(link.attributes('target')).toBe('_blank')
-    expect(link.attributes('rel')).toContain('noopener')
-  })
-
-  it('has username and password inputs', () => {
-    const wrapper = mount(LoginView, {
-      global: { stubs: { ElMessage: true } },
-    })
-    const inputs = wrapper.findAll('input')
-    expect(inputs.length).toBeGreaterThanOrEqual(2)
-  })
-
-  it('has a submit button', () => {
-    const wrapper = mount(LoginView, {
-      global: { stubs: { ElMessage: true } },
-    })
-    const buttons = wrapper.findAll('button')
-    expect(buttons.length).toBeGreaterThanOrEqual(1)
-  })
-
-  it('exposes accessible tabs and labelled fields', () => {
-    const wrapper = mount(LoginView, {
-      global: { stubs: { ElMessage: true } },
-    })
-
-    const tabs = wrapper.findAll('[role="tab"]')
-    expect(tabs).toHaveLength(2)
-    expect(tabs[0].attributes('aria-selected')).toBe('true')
+    expect(wrapper.text()).not.toContain('注册')
     expect(wrapper.get('label[for="login-username"]').exists()).toBe(true)
     expect(wrapper.get('#login-username').attributes('name')).toBe('username')
     expect(wrapper.get('label[for="login-password"]').exists()).toBe(true)
   })
 
-  it('supports roving focus and standard tablist keyboard navigation', async () => {
+  it('shows the dedicated initial account setup page on fresh install and signs in automatically on submit', async () => {
+    vi.mocked(getSetupStatus).mockResolvedValue({
+      data: { needs_setup: true, allow_registration: false },
+    } as any)
+    vi.mocked(setupAccount).mockResolvedValue({
+      data: { access_token: 'fresh-owner-token' },
+    } as any)
+
     const wrapper = mount(LoginView, {
-      attachTo: document.body,
       global: { stubs: { ElMessage: true } },
     })
-    const tabs = wrapper.findAll<HTMLButtonElement>('[role="tab"]')
+    await flushPromises()
 
-    expect(tabs[0].attributes('tabindex')).toBe('0')
-    expect(tabs[1].attributes('tabindex')).toBe('-1')
+    expect(wrapper.find('[data-testid="setup-form"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="login-form"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('初次安装')
+    expect(wrapper.text()).toContain('设置管理员账户')
 
-    tabs[0].element.focus()
-    await tabs[0].trigger('keydown', { key: 'ArrowRight' })
-    await nextTick()
-    expect(tabs[1].attributes('aria-selected')).toBe('true')
-    expect(tabs[1].attributes('tabindex')).toBe('0')
-    expect(document.activeElement).toBe(tabs[1].element)
-    expect(wrapper.get('[role="tabpanel"]').attributes('aria-labelledby')).toBe('register-tab')
+    await wrapper.get('#setup-username').setValue('owner')
+    await wrapper.get('#setup-password').setValue('secret123')
+    await wrapper.get('#setup-password-confirm').setValue('mismatch')
+    await wrapper.get('[data-testid="setup-form"]').trigger('submit')
+    expect(ElMessage.warning).toHaveBeenCalledWith('两次输入的密码不一致')
+    expect(setupAccount).not.toHaveBeenCalled()
 
-    await tabs[1].trigger('keydown', { key: 'ArrowLeft' })
-    await nextTick()
-    expect(document.activeElement).toBe(tabs[0].element)
+    await wrapper.get('#setup-password-confirm').setValue('secret123')
+    await wrapper.get('[data-testid="setup-form"]').trigger('submit')
+    await flushPromises()
 
-    await tabs[0].trigger('keydown', { key: 'End' })
-    await nextTick()
-    expect(document.activeElement).toBe(tabs[1].element)
+    expect(setupAccount).toHaveBeenCalledWith('owner', 'secret123')
+    expect(localStorage.getItem('token')).toBe('fresh-owner-token')
+    expect(mockPush).toHaveBeenCalledWith('/')
+  })
 
-    await tabs[1].trigger('keydown', { key: 'Home' })
-    await nextTick()
-    expect(document.activeElement).toBe(tabs[0].element)
-
-    wrapper.unmount()
+  it('exposes the home coordinate easter egg linking to an AMap marker for Guoyuan Road', async () => {
+    const wrapper = mount(LoginView, {
+      global: { stubs: { ElMessage: true } },
+    })
+    await flushPromises()
+    const link = wrapper.find('a.field-coordinate')
+    expect(link.exists()).toBe(true)
+    expect(link.text()).toBe('32.0983 N · 118.2732 E')
+    const href = link.attributes('href') ?? ''
+    expect(href).toContain('https://uri.amap.com/marker?')
+    expect(href).toContain('position=118.273211,32.098298')
   })
 })

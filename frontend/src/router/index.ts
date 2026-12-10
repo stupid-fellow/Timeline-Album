@@ -5,6 +5,7 @@ import { decodeJwtPayload } from '../utils/jwt'
 
 const routes = [
   { path: '/login', name: 'Login', component: () => import('../views/LoginView.vue'), meta: { title: '登录' } },
+  { path: '/setup', name: 'Setup', component: () => import('../views/LoginView.vue'), meta: { title: '初始化账户' } },
   { path: '/', name: 'Moments', component: () => import('../views/MomentsTimelineView.vue'), meta: { requiresAuth: true, title: '时光轴' } },
   { path: '/map', name: 'Map', component: () => import('../views/MapView.vue'), meta: { requiresAuth: true, title: '地图' } },
   { path: '/trips', name: 'Trips', component: () => import('../views/TripsView.vue'), meta: { requiresAuth: true, title: '旅行' } },

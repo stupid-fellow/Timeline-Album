@@ -101,10 +101,24 @@ def upload_dir(tmp_path):
     settings.UPLOAD_DIR = original
 
 
+def _seed_test_user(username: str, password: str) -> None:
+    """在测试库直接写入用户（公开注册默认关闭，多用户隔离测试仍可稳定构造两个账号）。"""
+    from app.core.security import hash_password
+    from app.models.user import User
+
+    session = db_module.SessionLocal()
+    try:
+        if not session.query(User).filter(User.username == username).first():
+            session.add(User(username=username, password_hash=hash_password(password)))
+            session.commit()
+    finally:
+        session.close()
+
+
 @pytest.fixture()
 def auth_headers(client):
-    """注册并登录用户，返回带 token 的请求头。"""
-    client.post("/api/auth/register", json={"username": "testuser", "password": PW_A})
+    """初始化并登录用户，返回带 token 的请求头。"""
+    _seed_test_user("testuser", PW_A)
     resp = client.post("/api/auth/login", json={"username": "testuser", "password": PW_A})
     token = resp.json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
@@ -112,8 +126,8 @@ def auth_headers(client):
 
 @pytest.fixture()
 def auth_headers_user_b(client):
-    """注册并登录第二个用户。"""
-    client.post("/api/auth/register", json={"username": "userb", "password": PW_A})
+    """初始化并登录第二个用户。"""
+    _seed_test_user("userb", PW_A)
     resp = client.post("/api/auth/login", json={"username": "userb", "password": PW_A})
     token = resp.json()["access_token"]
     return {"Authorization": f"Bearer {token}"}

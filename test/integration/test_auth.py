@@ -116,17 +116,57 @@ def test_change_password_invalidates_old_token_and_new_login_works(
 
 
 @pytest.mark.integration
-class TestRegister:
-    """注册接口。"""
+class TestInitialSetup:
+    """初次安装初始化账户 & 默认取消公开注册。"""
 
-    def test_register_success(self, client):
-        """TC-AUTH-001: 正常注册。"""
+    def test_fresh_install_requires_setup_blocks_public_register_and_locks_after_first_account(self, client):
+        # 1. 空库初次安装：needs_setup=True，公开注册默认关闭
+        st = client.get("/api/auth/setup-status")
+        assert st.status_code == 200
+        assert st.json() == {"needs_setup": True, "allow_registration": False}
+
+        # 2. 公开注册接口默认 403 拒绝
+        reg = client.post("/api/auth/register", json={"username": "stranger", "password": PW_A})
+        assert reg.status_code == 403
+
+        # 3. 首次初始化创建管理员账户并直接签发登录令牌
+        setup_resp = client.post("/api/auth/setup", json={"username": "owner", "password": PW_A})
+        assert setup_resp.status_code == 200
+        token = setup_resp.json()["access_token"]
+        assert token
+        me = client.get("/api/account/info", headers={"Authorization": f"Bearer {token}"})
+        assert me.status_code == 200
+        assert me.json()["username"] == "owner"
+
+        # 4. 初始化完成后 needs_setup=False，二次调用 /api/auth/setup 返回 403
+        st_after = client.get("/api/auth/setup-status")
+        assert st_after.status_code == 200
+        assert st_after.json() == {"needs_setup": False, "allow_registration": False}
+
+        second_setup = client.post("/api/auth/setup", json={"username": "second", "password": PW_B})
+        assert second_setup.status_code == 403
+
+    def test_setup_validates_username_and_password_constraints(self, client):
+        assert client.post("/api/auth/setup", json={"username": "ab", "password": PW_A}).status_code == 422
+        assert client.post("/api/auth/setup", json={"username": "owner", "password": PW_A[:5]}).status_code == 422
+
+
+@pytest.mark.integration
+class TestRegister:
+    """受开关保护的注册接口（默认关闭，仅在显式开启 ALLOW_REGISTRATION 时可用）。"""
+
+    def test_register_success(self, client, monkeypatch):
+        """TC-AUTH-001: 显式开启注册开关时正常注册。"""
+        from app.core.config import settings
+        monkeypatch.setattr(settings, "ALLOW_REGISTRATION", True)
         resp = client.post("/api/auth/register", json={"username": "newuser", "password": PW_A})
         assert resp.status_code == 200
         assert resp.json()["message"] == "注册成功"
 
-    def test_register_duplicate_username(self, client):
+    def test_register_duplicate_username(self, client, monkeypatch):
         """TC-AUTH-002: 重复用户名。"""
+        from app.core.config import settings
+        monkeypatch.setattr(settings, "ALLOW_REGISTRATION", True)
         client.post("/api/auth/register", json={"username": "dupuser", "password": PW_A})
         resp = client.post("/api/auth/register", json={"username": "dupuser", "password": PW_B})
         assert resp.status_code == 400
@@ -149,14 +189,14 @@ class TestLogin:
 
     def test_login_success(self, client):
         """TC-AUTH-005: 正常登录。"""
-        client.post("/api/auth/register", json={"username": "logintest", "password": PW_A})
+        client.post("/api/auth/setup", json={"username": "logintest", "password": PW_A})
         resp = client.post("/api/auth/login", json={"username": "logintest", "password": PW_A})
         assert resp.status_code == 200
         assert "access_token" in resp.json()
 
     def test_login_wrong_password(self, client):
         """TC-AUTH-006: 密码错误。"""
-        client.post("/api/auth/register", json={"username": "logintest2", "password": PW_A})
+        client.post("/api/auth/setup", json={"username": "logintest2", "password": PW_A})
         resp = client.post("/api/auth/login", json={"username": "logintest2", "password": PW_WRONG})
         assert resp.status_code == 400
         assert "用户名或密码错误" in resp.json()["detail"]
@@ -168,14 +208,16 @@ class TestLogin:
 
     def test_login_rate_limit(self, client):
         """TC-AUTH-008: 连续失败后锁定。"""
-        client.post("/api/auth/register", json={"username": "ratetest", "password": PW_A})
+        client.post("/api/auth/setup", json={"username": "ratetest", "password": PW_A})
         for _ in range(5):
             client.post("/api/auth/login", json={"username": "ratetest", "password": PW_WRONG})
         resp = client.post("/api/auth/login", json={"username": "ratetest", "password": PW_A})
         assert resp.status_code == 429
 
-    def test_register_rate_limit_wiring(self, client):
+    def test_register_rate_limit_wiring(self, client, monkeypatch):
         """同一 IP 第 4 次注册应 429——验证 API 层真实调用了注册限流。"""
+        from app.core.config import settings
+        monkeypatch.setattr(settings, "ALLOW_REGISTRATION", True)
         for i in range(3):
             resp = client.post(
                 "/api/auth/register", json={"username": f"regwire{i}", "password": PW_A}
@@ -328,7 +370,10 @@ class TestRegisterRaceAndLoginTiming:
         from fastapi.testclient import TestClient
 
         import app.api.auth as auth_module
+        from app.core.config import settings
         from app.utils.rate_limit import reset_all
+
+        monkeypatch.setattr(settings, "ALLOW_REGISTRATION", True)
 
         from test.conftest import _shared_session  # noqa: PLC0415 夹具内部模块
 

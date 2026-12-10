@@ -1,5 +1,13 @@
 import request from './request'
 
+export function getSetupStatus() {
+  return request.get<{ needs_setup: boolean; allow_registration: boolean }>('/auth/setup-status')
+}
+
+export function setupAccount(username: string, password: string) {
+  return request.post<{ access_token: string; token_type?: string }>('/auth/setup', { username, password })
+}
+
 export function register(username: string, password: string) {
   return request.post('/auth/register', { username, password })
 }

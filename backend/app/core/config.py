@@ -55,8 +55,8 @@ class Settings(BaseSettings):
     AMAP_SECURITY_CODE: str = ""
     ENABLE_OSM_GEOCODE: bool = True
 
-    # Registration control (set False on public VPS after creating personal account)
-    ALLOW_REGISTRATION: bool = True
+    # Registration control (disabled by default: first launch opens one-time initial account setup)
+    ALLOW_REGISTRATION: bool = False
 
     # Rate limiting
     LOGIN_MAX_ATTEMPTS: int = 5
