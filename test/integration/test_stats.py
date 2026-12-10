@@ -142,3 +142,61 @@ class TestStatsIsolation:
         resp_b = client.get("/api/stats/overview", headers=auth_headers_user_b)
         assert resp_a.json()["trip_count"] == 1
         assert resp_b.json()["trip_count"] == 0
+
+
+@pytest.mark.integration
+class TestStorageStatsAndCacheClear:
+    """D2: 存储占用统计与清理可再生预览缓存（含跨用户隔离）。"""
+
+    def test_storage_stats_and_clear_preview_cache(
+        self, client, auth_headers, auth_headers_user_b, sample_trip_data, upload_dir, monkeypatch
+    ):
+        from io import BytesIO
+        from PIL import Image
+        from app.utils import image as image_utils
+
+        monkeypatch.setattr(image_utils, "PREVIEW_SKIP_BYTES", 1024)
+
+        resp = client.post("/api/trips", json=sample_trip_data, headers=auth_headers)
+        loc_id = client.get(f"/api/trips/{resp.json()['id']}", headers=auth_headers).json()["locations"][0]["id"]
+
+        buf = BytesIO()
+        Image.new("RGB", (2400, 1800), color=(45, 90, 61)).save(buf, "JPEG", quality=98)
+        up = client.post(
+            f"/api/photos/upload/{loc_id}",
+            files={"file": ("storage_test.jpg", buf.getvalue(), "image/jpeg")},
+            headers=auth_headers,
+        )
+        assert up.status_code == 201
+        photo_id = up.json()["id"]
+
+        s1 = client.get("/api/stats/storage", headers=auth_headers)
+        assert s1.status_code == 200
+        d1 = s1.json()
+        assert d1["photo_count"] == 1
+        assert d1["photo_bytes"] > 0
+        assert d1["preview_cache_count"] == 1
+        assert d1["preview_cache_bytes"] > 0
+
+        # 用户 B 统计应全为 0，且清理用户 B 缓存不能影响用户 A
+        sb = client.get("/api/stats/storage", headers=auth_headers_user_b)
+        assert sb.status_code == 200
+        assert sb.json()["photo_count"] == 0
+        assert sb.json()["preview_cache_count"] == 0
+        cb = client.post("/api/stats/storage/clear-preview-cache", headers=auth_headers_user_b)
+        assert cb.status_code == 200
+        assert cb.json()["deleted_files"] == 0
+        assert len(list((upload_dir / ".previews").glob("*_preview.jpg"))) == 1
+
+        # 清理用户 A 的预览缓存后，原图与缩略图完好，再次请求 /preview 自动重生
+        ca = client.post("/api/stats/storage/clear-preview-cache", headers=auth_headers)
+        assert ca.status_code == 200
+        assert ca.json()["deleted_files"] == 1
+        assert ca.json()["freed_bytes"] > 0
+        assert list((upload_dir / ".previews").glob("*_preview.jpg")) == []
+
+        orig = client.get(f"/api/photos/{photo_id}/original", headers=auth_headers)
+        assert orig.status_code == 200
+        pv = client.get(f"/api/photos/{photo_id}/preview", headers=auth_headers)
+        assert pv.status_code == 200
+        assert len(list((upload_dir / ".previews").glob("*_preview.jpg"))) == 1

@@ -345,4 +345,63 @@ describe('SettingsView', () => {
       expect(wrapper.text()).not.toContain('安装应用')
     })
   })
+
+  describe('存储占用统计与清理预览缓存', () => {
+    it('展示存储占用并支持一键清理高清预览缓存', async () => {
+      let cacheCleared = false
+      vi.mocked(request.get).mockImplementation(async (url: string) => {
+        if (url === '/stats/storage') {
+          return {
+            data: cacheCleared
+              ? {
+                  photo_count: 12,
+                  photo_bytes: 50 * 1024 * 1024,
+                  video_count: 2,
+                  video_bytes: 200 * 1024 * 1024,
+                  thumbnail_bytes: 1024 * 1024,
+                  preview_cache_count: 0,
+                  preview_cache_bytes: 0,
+                  total_bytes: 251 * 1024 * 1024,
+                }
+              : {
+                  photo_count: 12,
+                  photo_bytes: 50 * 1024 * 1024,
+                  video_count: 2,
+                  video_bytes: 200 * 1024 * 1024,
+                  thumbnail_bytes: 1024 * 1024,
+                  preview_cache_count: 10,
+                  preview_cache_bytes: 4 * 1024 * 1024,
+                  total_bytes: 255 * 1024 * 1024,
+                },
+          } as any
+        }
+        return accountResponse as any
+      })
+      vi.mocked(request.post).mockImplementation(async (url: string) => {
+        if (url === '/stats/storage/clear-preview-cache') {
+          cacheCleared = true
+          return { data: { deleted_files: 10, freed_bytes: 4 * 1024 * 1024 } } as any
+        }
+        return { data: {} } as any
+      })
+
+      const wrapper = mount(SettingsView, {
+        global: { stubs: { 'el-icon': true, WebDavSyncSection: true } },
+      })
+      await flushPromises()
+
+      const card = wrapper.get('[data-testid="storage-stats-card"]')
+      expect(card.text()).toContain('255.0 MB')
+      expect(card.text()).toContain('照片原图（12 张）')
+      expect(card.text()).toContain('高清预览缓存（10 项）')
+
+      await wrapper.get('[data-testid="clear-preview-cache-btn"]').trigger('click')
+      await flushPromises()
+
+      expect(ElMessageBox.confirm).toHaveBeenCalled()
+      expect(request.post).toHaveBeenCalledWith('/stats/storage/clear-preview-cache')
+      expect(ElMessage.success).toHaveBeenCalledWith('已清理 10 个预览缓存，释放 4.0 MB')
+      expect(wrapper.get('[data-testid="storage-stats-card"]').text()).toContain('高清预览缓存（0 项）')
+    })
+  })
 })

@@ -1,5 +1,16 @@
 import request from './request'
-import type { OverviewStats, YearlyStats, MonthlyStats, CityRank, CityMarker, TripRoute, MapStats, PhotoMapMarker } from '../types'
+import type {
+  ClearPreviewCacheResponse,
+  OverviewStats,
+  YearlyStats,
+  MonthlyStats,
+  CityRank,
+  CityMarker,
+  TripRoute,
+  MapStats,
+  PhotoMapMarker,
+  StorageStatsResponse,
+} from '../types'
 
 export function getOverview() {
   return request.get<OverviewStats>('/stats/overview')
@@ -31,4 +42,12 @@ export function getAllRoutes() {
 
 export function getPhotoMarkers() {
   return request.get<PhotoMapMarker[]>('/stats/map/photos')
+}
+
+export function getStorageStats() {
+  return request.get<StorageStatsResponse>('/stats/storage')
+}
+
+export function clearPreviewCache() {
+  return request.post<ClearPreviewCacheResponse>('/stats/storage/clear-preview-cache')
 }

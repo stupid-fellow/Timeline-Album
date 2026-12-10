@@ -1,21 +1,28 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import func
+from sqlalchemy import func, or_
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user_id
-from app.models.trip import Trip
 from app.models.location import Location
+from app.models.moment import Moment
+from app.models.photo import Photo
+from app.models.trip import Trip
 from app.schemas.stats import (
-    OverviewStats,
-    YearlyStats,
-    MonthlyStats,
-    CityRank,
-    MapStats,
     CityMarker,
-    TripRoute,
+    CityRank,
+    ClearPreviewCacheResponse,
+    MapStats,
+    MonthlyStats,
+    OverviewStats,
     PhotoMapMarker,
+    StorageStatsResponse,
+    TripRoute,
+    YearlyStats,
 )
+from app.utils.image import get_preview_rel_path
+from app.utils.storage import UnsafeStoredPath, validate_stored_path
 
 router = APIRouter(prefix="/api/stats", tags=["统计分析"])
 
@@ -271,3 +278,108 @@ def get_photo_markers(
         )
         for p in photos
     ]
+
+
+def _query_user_photos(db: Session, user_id: int) -> list[Photo]:
+    return (
+        db.query(Photo)
+        .outerjoin(Location, Photo.location_id == Location.id)
+        .outerjoin(Trip, Location.trip_id == Trip.id)
+        .outerjoin(Moment, Photo.moment_id == Moment.id)
+        .filter(or_(Trip.user_id == user_id, Moment.user_id == user_id))
+        .all()
+    )
+
+
+def _safe_file_size(upload_root, rel_path: str) -> int:
+    if not rel_path:
+        return 0
+    try:
+        safe_rel = validate_stored_path(rel_path)
+        p = (upload_root / safe_rel).resolve()
+        if p.is_relative_to(upload_root) and p.is_file():
+            return p.stat().st_size
+    except (UnsafeStoredPath, OSError, ValueError):
+        pass
+    return 0
+
+
+@router.get("/storage", response_model=StorageStatsResponse)
+def get_storage_stats(
+    user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """统计当前用户的照片、视频、缩略图与高清预览缓存磁盘占用。"""
+    photos = _query_user_photos(db, user_id)
+    upload_root = settings.UPLOAD_DIR.resolve()
+
+    photo_count = 0
+    photo_bytes = 0
+    video_count = 0
+    video_bytes = 0
+    thumbnail_bytes = 0
+    preview_cache_count = 0
+    preview_cache_bytes = 0
+
+    for p in photos:
+        orig_sz = _safe_file_size(upload_root, p.original_path) or int(p.file_size or 0)
+        if (p.media_type or "image") == "video":
+            video_count += 1
+            video_bytes += orig_sz
+        else:
+            photo_count += 1
+            photo_bytes += orig_sz
+            try:
+                if p.original_path:
+                    preview_rel = get_preview_rel_path(p.original_path)
+                    pv_sz = _safe_file_size(upload_root, preview_rel)
+                    if pv_sz > 0:
+                        preview_cache_count += 1
+                        preview_cache_bytes += pv_sz
+            except (UnsafeStoredPath, ValueError):
+                pass
+        if p.thumbnail_path:
+            thumbnail_bytes += _safe_file_size(upload_root, p.thumbnail_path)
+
+    total_bytes = photo_bytes + video_bytes + thumbnail_bytes + preview_cache_bytes
+    return StorageStatsResponse(
+        photo_count=photo_count,
+        photo_bytes=photo_bytes,
+        video_count=video_count,
+        video_bytes=video_bytes,
+        thumbnail_bytes=thumbnail_bytes,
+        preview_cache_count=preview_cache_count,
+        preview_cache_bytes=preview_cache_bytes,
+        total_bytes=total_bytes,
+    )
+
+
+@router.post("/storage/clear-preview-cache", response_model=ClearPreviewCacheResponse)
+def clear_preview_cache(
+    user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """安全清理当前用户的可再生 1920px 高清预览缓存（绝不触碰原图、视频和缩略图）。"""
+    photos = _query_user_photos(db, user_id)
+    upload_root = settings.UPLOAD_DIR.resolve()
+
+    deleted_files = 0
+    freed_bytes = 0
+    for p in photos:
+        if (p.media_type or "image") != "image" or not p.original_path:
+            continue
+        try:
+            preview_rel = get_preview_rel_path(p.original_path)
+            target = (upload_root / preview_rel).resolve()
+            if target.is_relative_to(upload_root) and target.is_file():
+                sz = target.stat().st_size
+                target.unlink()
+                deleted_files += 1
+                freed_bytes += sz
+        except (UnsafeStoredPath, OSError, ValueError):
+            continue
+
+    return ClearPreviewCacheResponse(
+        deleted_files=deleted_files,
+        freed_bytes=freed_bytes,
+    )

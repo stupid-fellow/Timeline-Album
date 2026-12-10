@@ -335,3 +335,19 @@ export interface WebDavRestoreResponse {
   restored_media_files: number
   skipped_media_files: number
 }
+
+export interface StorageStatsResponse {
+  photo_count: number
+  photo_bytes: number
+  video_count: number
+  video_bytes: number
+  thumbnail_bytes: number
+  preview_cache_count: number
+  preview_cache_bytes: number
+  total_bytes: number
+}
+
+export interface ClearPreviewCacheResponse {
+  deleted_files: number
+  freed_bytes: number
+}

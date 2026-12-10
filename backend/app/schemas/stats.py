@@ -62,3 +62,19 @@ class PhotoMapMarker(BaseModel):
     city: str
     trip_id: int
     trip_title: str
+
+
+class StorageStatsResponse(BaseModel):
+    photo_count: int
+    photo_bytes: int
+    video_count: int
+    video_bytes: int
+    thumbnail_bytes: int
+    preview_cache_count: int
+    preview_cache_bytes: int
+    total_bytes: int
+
+
+class ClearPreviewCacheResponse(BaseModel):
+    deleted_files: int
+    freed_bytes: int

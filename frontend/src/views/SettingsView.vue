@@ -2,6 +2,7 @@
 import { computed, ref, onMounted, onUnmounted } from 'vue'
 import { changePassword } from '../api/auth'
 import { getShares, revokeShare, rotateShare } from '../api/shares'
+import { clearPreviewCache, getStorageStats } from '../api/stats'
 import request from '../api/request'
 import { useAuthStore } from '../stores/auth'
 import { useTheme } from '../composables/useTheme'
@@ -11,7 +12,7 @@ import { useInstallPrompt } from '../composables/useInstallPrompt'
 import { formatDateCN } from '../utils/format'
 import { downloadBlob, scrollToSection } from '../utils/dom'
 import WebDavSyncSection from '../components/WebDavSyncSection.vue'
-import type { ShareListItem } from '../types'
+import type { ShareListItem, StorageStatsResponse } from '../types'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Check,
@@ -37,6 +38,54 @@ const sharesLoading = ref(false)
 const sharesError = ref('')
 const shareActions = ref<Record<string, 'rotate' | 'revoke' | undefined>>({})
 const checkingUpdate = ref(false)
+const storageStats = ref<StorageStatsResponse | null>(null)
+const clearingPreviewCache = ref(false)
+
+function formatStorageBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+}
+
+async function loadStorageStats() {
+  try {
+    const res = await getStorageStats()
+    if (res?.data && typeof res.data.total_bytes === 'number') {
+      storageStats.value = res.data
+    }
+  } catch {
+    // 统计卡片加载失败静默降级，不影响设置页主体功能
+  }
+}
+
+async function handleClearPreviewCache() {
+  try {
+    await ElMessageBox.confirm(
+      '仅清理可再生的 1920px 高清预览缓存，不会影响任何原图、视频或缩略图。下次查看大图时会自动按需重新生成。确定清理吗？',
+      '清理高清预览缓存',
+      { type: 'warning', confirmButtonText: '确认清理', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+
+  clearingPreviewCache.value = true
+  try {
+    const { data } = await clearPreviewCache()
+    ElMessage.success(
+      data.deleted_files > 0
+        ? `已清理 ${data.deleted_files} 个预览缓存，释放 ${formatStorageBytes(data.freed_bytes)}`
+        : '当前没有可清理的预览缓存',
+    )
+    await loadStorageStats()
+  } catch {
+    ElMessage.error('清理预览缓存失败，请稍后重试')
+  } finally {
+    clearingPreviewCache.value = false
+  }
+}
 
 async function loadAccount() {
   try {
@@ -63,6 +112,7 @@ async function loadShares() {
 onMounted(() => {
   loadAccount()
   loadShares()
+  void loadStorageStats()
 })
 
 onUnmounted(() => {
@@ -426,6 +476,45 @@ const railItems = [
                 <input type="file" accept=".json" class="visually-hidden" @change="handleImport" />
               </label>
             </div>
+            <template v-if="storageStats">
+              <div class="action-divider"></div>
+              <div class="storage-card" data-testid="storage-stats-card">
+                <div class="storage-card-head">
+                  <div>
+                    <div class="action-title">磁盘存储占用</div>
+                    <div class="action-desc">累计占用 {{ formatStorageBytes(storageStats.total_bytes) }}</div>
+                  </div>
+                  <button
+                    type="button"
+                    class="action-btn action-btn-outline"
+                    data-testid="clear-preview-cache-btn"
+                    :disabled="clearingPreviewCache || storageStats.preview_cache_count === 0"
+                    @click="handleClearPreviewCache"
+                  >
+                    <el-icon><Delete /></el-icon>
+                    <span>{{ clearingPreviewCache ? '清理中…' : '清理高清预览缓存' }}</span>
+                  </button>
+                </div>
+                <div class="storage-grid">
+                  <div class="storage-stat">
+                    <span class="storage-label">照片原图（{{ storageStats.photo_count }} 张）</span>
+                    <span class="storage-val">{{ formatStorageBytes(storageStats.photo_bytes) }}</span>
+                  </div>
+                  <div class="storage-stat">
+                    <span class="storage-label">原始视频（{{ storageStats.video_count }} 个）</span>
+                    <span class="storage-val">{{ formatStorageBytes(storageStats.video_bytes) }}</span>
+                  </div>
+                  <div class="storage-stat">
+                    <span class="storage-label">列表缩略图</span>
+                    <span class="storage-val">{{ formatStorageBytes(storageStats.thumbnail_bytes) }}</span>
+                  </div>
+                  <div class="storage-stat">
+                    <span class="storage-label">高清预览缓存（{{ storageStats.preview_cache_count }} 项）</span>
+                    <span class="storage-val">{{ formatStorageBytes(storageStats.preview_cache_bytes) }}</span>
+                  </div>
+                </div>
+              </div>
+            </template>
           </div>
         </section>
 
@@ -1069,6 +1158,49 @@ const railItems = [
 
 .about-link:hover {
   text-decoration: underline;
+}
+
+/* 存储占用卡片 */
+.storage-card {
+  padding: 14px 4px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.storage-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.storage-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+.storage-stat {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.storage-label {
+  font-size: 12px;
+  color: var(--color-ink-secondary);
+}
+
+.storage-val {
+  font-size: var(--text-sm);
+  font-weight: var(--fw-semibold, 600);
+  color: var(--color-ink);
 }
 
 /* ========== 响应式 ========== */
