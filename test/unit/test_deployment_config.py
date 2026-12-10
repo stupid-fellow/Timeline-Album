@@ -287,7 +287,7 @@ def test_backend_runtime_is_private_non_root_and_trusts_the_frontend_proxy():
     backend_caps = compose["services"]["backend"]["cap_add"]
     assert {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"} <= set(backend_caps)
     assert compose["services"]["backend"].get("user") is None
-    assert compose["services"]["backend"]["ports"] == ["8002:8000"]
+    assert compose["services"]["backend"]["ports"] == ["127.0.0.1:8002:8000"]
     # 信任代理不再暴露为配置：写死 Docker 默认地址池，只采信容器内前端的转发头
     assert all(
         not item.startswith("BACKEND_TRUSTED_PROXIES=")
@@ -423,7 +423,10 @@ def test_compose_builds_locally_and_routes_large_upload_tmpdir_to_data_volume():
     compose = yaml.safe_load(
         (REPOSITORY_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     )
-    assert compose["services"]["frontend"]["build"] == "./frontend"
+    assert compose["services"]["frontend"]["build"] == {
+        "context": "./frontend",
+        "dockerfile": "Dockerfile.prebuilt",
+    }
     assert compose["services"]["backend"]["build"] == "./backend"
     backend_env = compose["services"]["backend"]["environment"]
     assert "TMPDIR=/app/footprint-data/tmp" in backend_env
