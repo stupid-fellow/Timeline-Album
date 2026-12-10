@@ -22,9 +22,9 @@ const isLoginPage = computed(() => route.path === '/login')
 const showNav = computed(() => !isLoginPage.value && !isSharePage.value)
 
 const navItems = [
-  { path: '/', label: '地图', icon: 'Location', exact: true },
+  { path: '/', label: '时光轴', icon: 'Calendar', exact: true },
+  { path: '/map', label: '地图', icon: 'Location', exact: false },
   { path: '/trips', label: '旅行', icon: 'Suitcase', exact: false },
-  { path: '/timeline', label: '时间线', icon: 'Calendar', exact: false },
   { path: '/stats', label: '统计', icon: 'DataAnalysis', exact: false },
 ]
 
@@ -185,7 +185,7 @@ function cycleTheme() {
     <header v-if="showNav" class="desktop-nav">
       <template v-if="!showSearch">
         <div class="nav-left">
-          <button type="button" class="logo" @click="router.push('/')">旅行足迹</button>
+          <button type="button" class="logo" @click="router.push('/')">时光相册</button>
           <span class="nav-divider" aria-hidden="true"></span>
           <nav class="nav-links" aria-label="主导航">
             <router-link
@@ -281,7 +281,7 @@ function cycleTheme() {
     <!-- 移动端顶栏 -->
     <div v-if="showNav" class="mobile-top-bar">
       <template v-if="!showSearch">
-        <span class="mobile-logo">旅行足迹</span>
+        <span class="mobile-logo">时光相册</span>
         <div class="mobile-top-actions">
           <button class="mobile-action-btn" aria-label="切换主题" @click="cycleTheme">
             <el-icon v-if="themeMode === 'dark'"><Moon /></el-icon>

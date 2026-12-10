@@ -6,9 +6,11 @@ import { ElMessage } from 'element-plus'
 import { Camera } from '@element-plus/icons-vue'
 import { getCityMarkers, getMapStats, getAllRoutes, getPhotoMarkers } from '../api/stats'
 import { getConfig } from '../api/config'
+import { getMoments } from '../api/moments'
 import EmptyState from '../components/EmptyState.vue'
+import MomentRouteMap from '../components/MomentRouteMap.vue'
 import PhotoViewer from '../components/PhotoViewer.vue'
-import type { CityMarker, MapStats, TripRoute, PhotoMapMarker } from '../types'
+import type { CityMarker, MapStats, Moment, TripRoute, PhotoMapMarker } from '../types'
 import { acquireImageResource, type ImageResource } from '../utils/authenticatedImage'
 import { MAP_STYLE_STORAGE_KEY } from '../utils/storageKeys'
 
@@ -17,6 +19,9 @@ const stats = ref<MapStats>({ trip_count: 0, location_count: 0, city_count: 0, p
 const statsLoaded = ref(false)
 // 地图脚本要从高德的服务器取，断网时拿不到。这时刷新无济于事，就地说明原因
 const mapUnavailable = ref(false)
+const useLeafletFallback = ref(false)
+const fallbackMoments = ref<Moment[]>([])
+const activeFallbackMomentId = ref<number | null>(null)
 const cityMarkers = ref<CityMarker[]>([])
 const routes = ref<TripRoute[]>([])
 const selectedTripId = ref<number | null>(null)
@@ -156,8 +161,17 @@ let amapLoadFailed = false
 async function initMap() {
   const config = await getConfig()
   if (!config.amap_key) {
-    throw new Error('请填写 AMAP_KEY')
+    // 未配置高德 Key 时平滑降级为免 Key 的 Leaflet 时光轨迹地图，避免空白报错
+    useLeafletFallback.value = true
+    try {
+      const { data } = await getMoments()
+      fallbackMoments.value = data.items
+    } catch {
+      fallbackMoments.value = []
+    }
+    return
   }
+  useLeafletFallback.value = false
   ;(window as any)._AMapSecurityConfig = { securityJsCode: config.amap_security_code }
   // 真实加载器会缓存首次失败，之后 load() 不再插入脚本、直接拒绝：
   // 重试前必须 reset（评审 I-16，恢复联网自动加载依赖这条路径）
@@ -551,7 +565,14 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="map-page">
+  <div v-if="useLeafletFallback" class="map-page map-page--leaflet">
+    <MomentRouteMap
+      :moments="fallbackMoments"
+      :active-moment-id="activeFallbackMomentId"
+      @select-moment="activeFallbackMomentId = $event"
+    />
+  </div>
+  <div v-else class="map-page">
     <!-- 地图 canvas 对读屏不可感知：role=application + 概览描述；文本等价物是下方统计面板 -->
     <div
       id="map-container"
@@ -690,6 +711,11 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.map-page--leaflet {
+  padding: 12px;
+  height: calc(100vh - 64px);
+}
+
 .map-page {
   position: relative;
   height: 100%;

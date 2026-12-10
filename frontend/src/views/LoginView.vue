@@ -1,14 +1,26 @@
 <script setup lang="ts">
-import { nextTick, ref } from 'vue'
+import { nextTick, onMounted, ref } from 'vue'
 import { useAuthStore } from '../stores/auth'
+import { getRegistrationStatus } from '../api/config'
 import { ElMessage } from 'element-plus'
 import TypewriterText from '../components/TypewriterText.vue'
 
 const auth = useAuthStore()
 type AccountTab = 'login' | 'register'
 const activeTab = ref<AccountTab>('login')
+const allowRegistration = ref(true)
 const loginTabRef = ref<HTMLButtonElement | null>(null)
 const registerTabRef = ref<HTMLButtonElement | null>(null)
+
+onMounted(async () => {
+  try {
+    const status = await getRegistrationStatus()
+    allowRegistration.value = status.allow_registration
+    if (!allowRegistration.value) activeTab.value = 'login'
+  } catch {
+    // 网络异常或测试环境未 mock 时保持默认，由后端最终兜底
+  }
+})
 
 // 登录页彩蛋：果园路坐标。点击在高德地图中打开同名图钉
 // （uri.amap.com marker 协议，GCJ-02 坐标；移动端 callnative=1 可唤起 App）
@@ -34,6 +46,7 @@ function focusTab(tab: AccountTab) {
 }
 
 function handleTabKeydown(event: KeyboardEvent) {
+  if (!allowRegistration.value) return
   let target: AccountTab | null = null
   if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
     target = activeTab.value === 'login' ? 'register' : 'login'
@@ -111,11 +124,11 @@ async function handleRegister() {
       >32.0983 N · 118.2732 E</a>
 
       <div class="brand-block">
-        <p class="brand-kicker">私人旅行档案</p>
+        <p class="brand-kicker">私人时光档案</p>
         <h1 class="brand-title">
-          <TypewriterText text="旅行足迹" />
+          <TypewriterText text="时光相册" />
         </h1>
-        <p class="brand-subtitle">登录后继续整理你的地图与旅行</p>
+        <p class="brand-subtitle">登录后以时间为主轴回看你的照片、视频与足迹</p>
       </div>
     </div>
 
@@ -135,6 +148,7 @@ async function handleRegister() {
             @keydown="handleTabKeydown"
           >登录</button>
           <button
+            v-if="allowRegistration"
             ref="registerTabRef"
             :class="['tab-btn', { active: activeTab === 'register' }]"
             type="button"
