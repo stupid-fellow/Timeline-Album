@@ -506,3 +506,36 @@ class TestPhotoPreview:
         del_resp = client.delete(f"/api/photos/{photo_id}", headers=auth_headers)
         assert del_resp.status_code == 200
         assert list((upload_dir / ".previews").glob("*_preview.jpg")) == []
+
+    def test_upload_pregenerates_preview_in_background_and_concurrent_calls_are_safe(
+        self, client, auth_headers, sample_trip_data, upload_dir, monkeypatch
+    ):
+        """A2: 上传大图后无需访问 /preview，后台任务即自动生成 .previews/ 缓存；并发生成不冲突。"""
+        from concurrent.futures import ThreadPoolExecutor
+        from app.utils import image as image_utils
+
+        monkeypatch.setattr(image_utils, "PREVIEW_SKIP_BYTES", 1024)
+
+        resp = client.post("/api/trips", json=sample_trip_data, headers=auth_headers)
+        detail = client.get(f"/api/trips/{resp.json()['id']}", headers=auth_headers).json()
+        loc_id = detail["locations"][0]["id"]
+
+        buf = BytesIO()
+        Image.new("RGB", (2600, 1950), color=(30, 120, 90)).save(buf, "JPEG", quality=98)
+        up = client.post(
+            f"/api/photos/upload/{loc_id}",
+            files={"file": ("pregen.jpg", buf.getvalue(), "image/jpeg")},
+            headers=auth_headers,
+        )
+        assert up.status_code == 201
+
+        # TestClient 会等待 BackgroundTasks 执行完成，此时无需访问 /preview 即应已有缓存
+        preview_files = list((upload_dir / ".previews").glob("*_preview.jpg"))
+        assert len(preview_files) == 1
+
+        # 同时测试并发调用 ensure_preview_image 对同一文件安全幂等
+        orig_files = [p.name for p in upload_dir.iterdir() if p.is_file() and not p.name.endswith("_thumb.jpg")]
+        assert len(orig_files) == 1
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _: image_utils.ensure_preview_image(orig_files[0]), range(4)))
+        assert len(set(results)) == 1

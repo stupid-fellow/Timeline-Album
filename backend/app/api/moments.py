@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import logging
 import mimetypes
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
@@ -38,7 +38,7 @@ from app.utils.clustering import (
 )
 from app.utils.exif import extract_photo_exif
 from app.utils import geocoding
-from app.utils.image import delete_image_files, save_image, validate_image
+from app.utils.image import delete_image_files, save_image, schedule_preview_generation, validate_image
 from app.utils.upload import UploadSizeExceeded, read_upload_limited_sync
 from app.utils import video as video_utils
 from app.utils.webdav_sync import schedule_debounced_sync
@@ -482,6 +482,7 @@ def delete_moment(
 @router.post("/{moment_id}/photos", response_model=PhotoResponse, status_code=201)
 def upload_moment_media(
     moment_id: int,
+    background_tasks: BackgroundTasks,
     auto_fill_moment: bool = Query(default=False),
     file: UploadFile = File(...),
     user_id: int = Depends(get_current_user_id),
@@ -600,6 +601,8 @@ def upload_moment_media(
 
     db.refresh(photo)
     schedule_debounced_sync(user_id)
+    if not is_video and photo.original_path:
+        background_tasks.add_task(schedule_preview_generation, photo.original_path)
     auth_ver = _get_user_auth_version(db, user_id)
     return photo_to_response(photo, user_id=user_id, auth_version=auth_ver)
 

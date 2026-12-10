@@ -1,7 +1,7 @@
 import logging
 import mimetypes
 from pathlib import PurePosixPath
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, UploadFile, File
 from sqlalchemy import or_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -20,7 +20,13 @@ from app.models.photo import Photo
 from app.models.user import User
 from app.schemas.photo import PhotoResponse
 from app.utils.exif import extract_photo_exif
-from app.utils.image import validate_image, save_image, delete_image_files, ensure_preview_image
+from app.utils.image import (
+    delete_image_files,
+    ensure_preview_image,
+    save_image,
+    schedule_preview_generation,
+    validate_image,
+)
 from app.utils import video as video_utils
 from app.utils.upload import UploadSizeExceeded, read_upload_limited_sync
 from app.utils.webdav_sync import schedule_debounced_sync
@@ -95,6 +101,7 @@ def get_owned_photo(db: Session, photo_id: int, user_id: int) -> Photo | None:
 @router.post("/upload/{location_id}", status_code=201)
 def upload_photo(
     location_id: int,
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
@@ -195,6 +202,8 @@ def upload_photo(
         raise HTTPException(status_code=500, detail="照片保存失败，请稍后重试")
     db.refresh(photo)
     schedule_debounced_sync(user_id)
+    if (photo.media_type or "image") == "image" and photo.original_path:
+        background_tasks.add_task(schedule_preview_generation, photo.original_path)
 
     user = db.query(User).filter(User.id == user_id).first()
     auth_ver = user.auth_version if user else 1

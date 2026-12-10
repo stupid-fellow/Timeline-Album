@@ -1,5 +1,7 @@
+import asyncio
 import os
 from pathlib import Path, PurePosixPath
+import threading
 import uuid
 import logging
 
@@ -16,6 +18,18 @@ PREVIEW_MAX_EDGE = 1920
 PREVIEW_QUALITY = 86
 PREVIEW_SKIP_BYTES = 500 * 1024  # <= 500KB 原图本身已经足够轻快，直接返回原图免转码
 PREVIEW_CACHE_DIR = ".previews"
+
+_preview_locks: dict[str, threading.Lock] = {}
+_preview_locks_guard = threading.Lock()
+
+
+def _get_preview_lock(key: str) -> threading.Lock:
+    with _preview_locks_guard:
+        lock = _preview_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _preview_locks[key] = lock
+        return lock
 
 # 扩展名 → Pillow 实际格式集合：内容与扩展名不符时拒绝（评审 M-11），
 # 现代手机 HDR/人像 .jpg/.jpeg 常带多图容器被 Pillow 识别为 MPO，本质仍是标准 JPEG
@@ -157,35 +171,96 @@ def ensure_preview_image(original_path: str) -> str:
     if preview_file.is_file():
         return preview_rel
 
-    preview_file.parent.mkdir(parents=True, exist_ok=True)
-    tmp_file = preview_file.with_suffix(f".{uuid.uuid4().hex[:8]}.tmp")
+    lock = _get_preview_lock(safe_orig)
+    with lock:
+        if preview_file.is_file():
+            return preview_rel
+        preview_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp_file = preview_file.with_suffix(f".{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            with Image.open(orig_file) as img:
+                if hasattr(img, "n_frames") and img.n_frames > 1:
+                    img.seek(0)
+                img = ImageOps.exif_transpose(img)
+                # 尺寸已经 <= 1920 且体积不大时直接用原图
+                if max(img.width, img.height) <= PREVIEW_MAX_EDGE and orig_size <= 1200 * 1024:
+                    return safe_orig
+                img = img.convert("RGB")
+                img.thumbnail((PREVIEW_MAX_EDGE, PREVIEW_MAX_EDGE), Image.LANCZOS)
+                img.save(
+                    tmp_file,
+                    "JPEG",
+                    quality=PREVIEW_QUALITY,
+                    optimize=True,
+                    progressive=True,
+                )
+            os.replace(tmp_file, preview_file)
+            return preview_rel
+        except Exception as exc:
+            logger.warning("生成高清预览图失败，回退原图 (%s): %s", safe_orig, exc)
+            if tmp_file.exists():
+                try:
+                    tmp_file.unlink()
+                except OSError:
+                    pass
+            return safe_orig
+
+
+def schedule_preview_generation(original_path: str) -> None:
+    """后台任务入口：安全预生成 1920px 高清预览图，异常只记日志不向上冒泡。"""
     try:
-        with Image.open(orig_file) as img:
-            if hasattr(img, "n_frames") and img.n_frames > 1:
-                img.seek(0)
-            img = ImageOps.exif_transpose(img)
-            # 尺寸已经 <= 1920 且体积不大时直接用原图
-            if max(img.width, img.height) <= PREVIEW_MAX_EDGE and orig_size <= 1200 * 1024:
-                return safe_orig
-            img = img.convert("RGB")
-            img.thumbnail((PREVIEW_MAX_EDGE, PREVIEW_MAX_EDGE), Image.LANCZOS)
-            img.save(
-                tmp_file,
-                "JPEG",
-                quality=PREVIEW_QUALITY,
-                optimize=True,
-                progressive=True,
-            )
-        os.replace(tmp_file, preview_file)
-        return preview_rel
+        ensure_preview_image(original_path)
     except Exception as exc:
-        logger.warning("生成高清预览图失败，回退原图 (%s): %s", safe_orig, exc)
-        if tmp_file.exists():
+        logger.debug("后台预生成预览图跳过 (%s): %s", original_path, exc)
+
+
+async def backfill_missing_previews(
+    initial_delay_seconds: float = 20.0,
+    interval_seconds: float = 0.25,
+) -> None:
+    """服务启动后低优先级后台回填存量老照片的 1920px 预览图，避免打满小 VPS CPU。"""
+    if os.environ.get("TESTING") == "1":
+        return
+    try:
+        if initial_delay_seconds > 0:
+            await asyncio.sleep(initial_delay_seconds)
+
+        from app.core import database as db_module
+        from app.models.photo import Photo
+
+        db = db_module.SessionLocal()
+        try:
+            rows = (
+                db.query(Photo.original_path)
+                .filter(Photo.media_type == "image")
+                .order_by(Photo.id.desc())
+                .all()
+            )
+            paths = [r[0] for r in rows if r and r[0]]
+        finally:
+            db.close()
+
+        upload_root = settings.UPLOAD_DIR.resolve()
+        generated = 0
+        for orig_rel in paths:
             try:
-                tmp_file.unlink()
-            except OSError:
-                pass
-        return safe_orig
+                preview_rel = get_preview_rel_path(orig_rel)
+                if (upload_root / preview_rel).is_file():
+                    continue
+                await asyncio.to_thread(ensure_preview_image, orig_rel)
+                generated += 1
+                if interval_seconds > 0:
+                    await asyncio.sleep(interval_seconds)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                continue
+        if generated > 0:
+            logger.info("后台预览图回填完成，共生成 %s 张存量高清预览", generated)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning("后台预览图回填任务异常: %s", exc)
 
 
 def delete_image_files(original_path: str, thumbnail_path: str):

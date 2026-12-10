@@ -43,8 +43,22 @@ async def lifespan(app):
     run_startup_migrations()
     cleanup_stale_temp_zips()
     from app.utils.webdav_sync import auto_sync_manager
+    from app.utils.image import backfill_missing_previews
+    import asyncio
+    import os
     auto_sync_manager.start()
+    backfill_task = (
+        None
+        if os.environ.get("TESTING") == "1"
+        else asyncio.create_task(backfill_missing_previews())
+    )
     yield
+    if backfill_task is not None and not backfill_task.done():
+        backfill_task.cancel()
+        try:
+            await backfill_task
+        except asyncio.CancelledError:
+            pass
     await auto_sync_manager.stop()
     # 关闭 HTTP 客户端，释放连接资源
     from app.api.amap import close_http_client
