@@ -57,6 +57,11 @@ class FakeWebDavServer:
             self.put_counts[path] = self.put_counts.get(path, 0) + 1
             return httpx.Response(201, text="Created")
 
+        if method == "HEAD":
+            if path not in self.files:
+                return httpx.Response(404, text="Not Found")
+            return httpx.Response(200, headers={"Content-Length": str(len(self.files[path]))})
+
         if method == "GET":
             if path not in self.files:
                 return httpx.Response(404, text="Not Found")
@@ -462,3 +467,298 @@ class TestWebDavSyncApi:
         folder = "/dav/时光相册/photos/2026-08-20_杭州市-西湖-苏堤-日落"
         assert f"{folder}/IMG_001.jpg" in fake.files
         assert f"{folder}/IMG_001_2.jpg" in fake.files
+
+    def test_large_video_streams_after_photos_and_read_timeout_recovers_via_head(
+        self, client, auth_headers, test_image_bytes, db_session, upload_dir, monkeypatch
+    ):
+        """大文件（视频）必须排在常规图片之后上传、采用短连接流式发送，且 ReadTimeout 后若 HEAD 确认已落盘则直接判定成功不重复上传。"""
+        from app.api import webdav as webdav_api
+        from app.models.moment import Moment
+        from app.models.photo import Photo
+        from app.utils import webdav_sync
+
+        monkeypatch.setattr(webdav_sync, "WEBDAV_INLINE_MAX_BYTES", 2048)
+        monkeypatch.setattr(webdav_sync, "WEBDAV_STREAM_CHUNK_SIZE", 512)
+        monkeypatch.setattr(webdav_sync.WebDavClient, "RETRY_DELAYS", (0.0, 0.0))
+
+        fake = FakeWebDavServer(username="davuser", password="davpass")
+        base_handler = fake.handler
+        upload_order: list[str] = []
+        video_headers: dict[str, str] = {}
+        video_timeout_fired = {"done": False}
+
+        async def custom_handler(request: httpx.Request) -> httpx.Response:
+            path = unquote(request.url.path)
+            if request.method.upper() == "PUT" and ("/photos/" in path or "/thumbnails/" in path):
+                upload_order.append(path)
+                if path.endswith(".mp4"):
+                    video_headers.update({k.lower(): v for k, v in request.headers.items()})
+                    # 模拟 Alist 收完视频后转存网盘耗时过长触发 ReadTimeout，但文件其实已经落盘
+                    body = await request.aread()
+                    fake.files[path] = body
+                    fake.put_counts[path] = fake.put_counts.get(path, 0) + 1
+                    if not video_timeout_fired["done"]:
+                        video_timeout_fired["done"] = True
+                        raise httpx.ReadTimeout("simulated slow cloud finalize", request=request)
+                    return httpx.Response(201, text="Created")
+            return await base_handler(request)
+
+        transport = httpx.MockTransport(custom_handler)
+        monkeypatch.setattr(
+            webdav_api,
+            "_client_factory",
+            lambda u, user, pw, rp: webdav_sync.WebDavClient(u, user, pw, rp, transport=transport),
+        )
+
+        client.put(
+            "/api/webdav/config",
+            json={
+                "enabled": True,
+                "server_url": "https://dav.example.com/dav/",
+                "username": "davuser",
+                "password": "davpass",
+                "remote_path": "/时光相册",
+                "auto_sync_interval_minutes": 60,
+                "sync_on_change": True,
+                "sync_media": True,
+                "sync_delete": False,
+            },
+            headers=auth_headers,
+        )
+
+        mid = client.post(
+            "/api/moments",
+            json={"happened_at": "2026-11-28T10:00:00Z", "location_name": "林芝"},
+            headers=auth_headers,
+        ).json()["id"]
+        # 故意放一个文件名排在前面的大视频 + 排在后面的小照片，验证同步时仍优先上传小图片
+        client.post(
+            f"/api/moments/{mid}/photos",
+            files={"file": ("z_small.jpg", test_image_bytes, "image/jpeg")},
+            headers=auth_headers,
+        )
+        video_rel = "a_big_video.mp4"
+        video_bytes = b"0" * 5000  # > 2048 阈值，走大文件流式通道
+        (upload_dir / video_rel).write_bytes(video_bytes)
+        db_session.add(
+            Photo(
+                moment_id=mid,
+                original_path=video_rel,
+                thumbnail_path="",
+                file_name="001_clip.mp4",
+                file_size=len(video_bytes),
+                media_type="video",
+                mime_type="video/mp4",
+                duration=8.0,
+            )
+        )
+        db_session.commit()
+
+        res = client.post("/api/webdav/sync", headers=auth_headers)
+        assert res.status_code == 200
+        body = res.json()
+        assert body["status"] == "success"
+        assert body["uploaded_files"] == 3  # 1 jpg + 1 thumb + 1 mp4
+        # 大视频必须排在所有小文件之后上传
+        assert upload_order[-1].endswith("/001_clip.mp4")
+        assert video_headers.get("connection") == "close"
+        assert video_headers.get("content-length") == str(len(video_bytes))
+        assert "transfer-encoding" not in video_headers
+        # ReadTimeout 后通过 HEAD 确认已落盘，不会重复上传第二次
+        video_remote = "/dav/时光相册/photos/2026-11-28_林芝/001_clip.mp4"
+        assert fake.put_counts[video_remote] == 1
+        assert fake.files[video_remote] == video_bytes
+
+    def test_failed_video_does_not_block_photos_or_snapshot(
+        self, client, auth_headers, test_image_bytes, db_session, upload_dir, monkeypatch
+    ):
+        """单个视频上传持续失败时，不应阻塞其余照片与 album_snapshot.json 的同步，且进度落盘下次仅补传失败视频。"""
+        from app.api import webdav as webdav_api
+        from app.models.photo import Photo
+        from app.utils import webdav_sync
+
+        monkeypatch.setattr(webdav_sync, "WEBDAV_INLINE_MAX_BYTES", 2048)
+        monkeypatch.setattr(webdav_sync.WebDavClient, "RETRY_DELAYS", (0.0, 0.0))
+
+        fake = FakeWebDavServer(username="davuser", password="davpass")
+        base_handler = fake.handler
+        fail_video = {"enabled": True}
+
+        async def video_fail_handler(request: httpx.Request) -> httpx.Response:
+            path = unquote(request.url.path)
+            if request.method.upper() == "PUT" and path.endswith(".mp4") and fail_video["enabled"]:
+                return httpx.Response(500, text="alist video driver timeout")
+            return await base_handler(request)
+
+        transport = httpx.MockTransport(video_fail_handler)
+        monkeypatch.setattr(
+            webdav_api,
+            "_client_factory",
+            lambda u, user, pw, rp: webdav_sync.WebDavClient(u, user, pw, rp, transport=transport),
+        )
+
+        client.put(
+            "/api/webdav/config",
+            json={
+                "enabled": True,
+                "server_url": "https://dav.example.com/dav/",
+                "username": "davuser",
+                "password": "davpass",
+                "remote_path": "/时光相册",
+                "auto_sync_interval_minutes": 60,
+                "sync_on_change": True,
+                "sync_media": True,
+                "sync_delete": False,
+            },
+            headers=auth_headers,
+        )
+
+        mid = client.post(
+            "/api/moments",
+            json={"happened_at": "2026-11-28T10:00:00Z", "location_name": "拉萨"},
+            headers=auth_headers,
+        ).json()["id"]
+        client.post(
+            f"/api/moments/{mid}/photos",
+            files={"file": ("p1.jpg", test_image_bytes, "image/jpeg")},
+            headers=auth_headers,
+        )
+        video_rel = "broken_clip.mp4"
+        (upload_dir / video_rel).write_bytes(b"v" * 4096)
+        db_session.add(
+            Photo(
+                moment_id=mid,
+                original_path=video_rel,
+                thumbnail_path="",
+                file_name="broken_clip.mp4",
+                file_size=4096,
+                media_type="video",
+                mime_type="video/mp4",
+            )
+        )
+        db_session.commit()
+
+        s1 = client.post("/api/webdav/sync", headers=auth_headers)
+        assert s1.status_code == 200
+        d1 = s1.json()
+        assert d1["status"] == "error"
+        assert d1["uploaded_files"] == 2  # 照片和缩略图均成功
+        assert "alist video driver timeout" in d1["message"]
+        # album_snapshot.json 与照片均已安全落盘
+        assert "/dav/时光相册/data/album_snapshot.json" in fake.files
+        assert "/dav/时光相册/photos/2026-11-28_拉萨/p1.jpg" in fake.files
+
+        # 视频远端恢复后再次同步，只补传这 1 个视频，其余 2 个跳过
+        fail_video["enabled"] = False
+        s2 = client.post("/api/webdav/sync", headers=auth_headers)
+        assert s2.status_code == 200
+        d2 = s2.json()
+        assert d2["status"] == "success"
+        assert d2["uploaded_files"] == 1
+        assert d2["skipped_files"] == 2
+
+    def test_progress_and_cancel_endpoints(self, client, auth_headers, test_image_bytes, monkeypatch):
+        """GET /api/webdav/progress 返回结构化实时进度；POST /api/webdav/cancel 可安全响应。"""
+        from app.api import webdav as webdav_api
+
+        fake = FakeWebDavServer(username="davuser", password="davpass")
+        monkeypatch.setattr(webdav_api, "_client_factory", fake.make_client_factory())
+
+        p0 = client.get("/api/webdav/progress", headers=auth_headers)
+        assert p0.status_code == 200
+        d0 = p0.json()
+        assert d0["running"] is False
+        assert "total_files" in d0
+        assert "current_file" in d0
+        assert "speed_bps" in d0
+
+        # 空闲时取消返回 cancelled=False（幂等不报错）
+        c0 = client.post("/api/webdav/cancel", headers=auth_headers)
+        assert c0.status_code == 200
+        assert c0.json()["cancelled"] is False
+
+    def test_mid_stream_video_cancellation_saves_photo_checkpoint_and_exits_cleanly(
+        self, client, auth_headers, test_image_bytes, db_session, upload_dir, monkeypatch
+    ):
+        """上传大视频中途取消时，立即中断流式传输、保留已上传照片的断点进度且状态变为 cancelled。"""
+        import asyncio
+        from app.models.photo import Photo
+        from app.models.webdav import WebDavConfig
+        from app.utils import webdav_sync
+
+        monkeypatch.setattr(webdav_sync, "WEBDAV_INLINE_MAX_BYTES", 2048)
+        monkeypatch.setattr(webdav_sync, "WEBDAV_STREAM_CHUNK_SIZE", 512)
+
+        fake = FakeWebDavServer(username="davuser", password="davpass")
+        base_handler = fake.handler
+        cancel_ev = asyncio.Event()
+
+        class StreamingCancelTransport(httpx.AsyncBaseTransport):
+            async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+                path = unquote(request.url.path)
+                if request.method.upper() == "PUT" and path.endswith(".mp4"):
+                    # 真实逐块读取视频流：读到第 1 块后触发取消信号，验证第 2 块立即中断且不计入已上传
+                    it = request.stream.__aiter__()
+                    await it.__anext__()
+                    cancel_ev.set()
+                    async for _ in it:
+                        pass
+                    return httpx.Response(201)
+                await request.aread()
+                return await base_handler(request)
+
+        transport = StreamingCancelTransport()
+        factory = lambda u, user, pw, rp: webdav_sync.WebDavClient(u, user, pw, rp, transport=transport)
+
+        client.put(
+            "/api/webdav/config",
+            json={
+                "enabled": True,
+                "server_url": "https://dav.example.com/dav/",
+                "username": "davuser",
+                "password": "davpass",
+                "remote_path": "/时光相册",
+                "auto_sync_interval_minutes": 60,
+                "sync_on_change": True,
+                "sync_media": True,
+                "sync_delete": False,
+            },
+            headers=auth_headers,
+        )
+        mid = client.post(
+            "/api/moments",
+            json={"happened_at": "2026-11-28T10:00:00Z", "location_name": "纳木错"},
+            headers=auth_headers,
+        ).json()["id"]
+        client.post(
+            f"/api/moments/{mid}/photos",
+            files={"file": ("ok.jpg", test_image_bytes, "image/jpeg")},
+            headers=auth_headers,
+        )
+        video_rel = "cancel_me.mp4"
+        (upload_dir / video_rel).write_bytes(b"z" * 4096)
+        db_session.add(
+            Photo(
+                moment_id=mid,
+                original_path=video_rel,
+                thumbnail_path="",
+                file_name="cancel_me.mp4",
+                file_size=4096,
+                media_type="video",
+                mime_type="video/mp4",
+            )
+        )
+        db_session.commit()
+
+        cfg = db_session.query(WebDavConfig).first()
+        res = asyncio.run(
+            webdav_sync.sync_user_to_webdav(
+                db_session,
+                cfg,
+                client_factory=factory,
+                cancel_event=cancel_ev,
+            )
+        )
+        assert res.status == "cancelled"
+        assert res.uploaded_files == 2  # 照片 + 缩略图已在视频之前上传并保住断点
+        assert webdav_sync.is_user_sync_running(cfg.user_id) is False

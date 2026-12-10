@@ -1,6 +1,6 @@
 """WebDAV 客户端、增量数据+媒体同步引擎、远端恢复与后台自动同步调度器。"""
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 import json
 import logging
@@ -8,6 +8,7 @@ import mimetypes
 import os
 from pathlib import Path
 import re
+import time
 from typing import AsyncIterator, Callable
 from urllib.parse import quote
 
@@ -26,11 +27,17 @@ from app.utils.webdav_crypto import decrypt_secret
 
 logger = logging.getLogger(__name__)
 
-WEBDAV_STREAM_CHUNK_SIZE = 256 * 1024  # 256KB 流式分块，上传大视频不占内存
+WEBDAV_STREAM_CHUNK_SIZE = 128 * 1024  # 128KB 非阻塞流式分块，兼顾吞吐与实时进度/取消响应
 WEBDAV_INLINE_MAX_BYTES = 8 * 1024 * 1024  # <=8MB 图片与缩略图直接定长 bytes 上传，规避部分 WebDAV 分块流兼容问题
+WEBDAV_LARGE_FILE_TIMEOUT = httpx.Timeout(connect=15.0, read=300.0, write=60.0, pool=15.0)
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+_MAX_CONSECUTIVE_FILE_FAILURES = 5
+_CHECKPOINT_SMALL_FILE_INTERVAL = 15
 SNAPSHOT_REL_PATH = "data/album_snapshot.json"
 MANIFEST_REL_PATH = "data/sync_manifest.json"
+
+ProgressCallback = Callable[[int, int], None]
+WaitingRemoteCallback = Callable[[], None]
 
 
 def _extract_error_snippet(resp: httpx.Response, max_len: int = 180) -> str:
@@ -89,13 +96,31 @@ def normalize_rel_path(rel_path: str) -> str:
     return "/".join(parts)
 
 
-async def _stream_file_chunks(path: Path) -> AsyncIterator[bytes]:
+async def _stream_file_chunks(
+    path: Path,
+    total_size: int | None = None,
+    on_progress: ProgressCallback | None = None,
+    on_waiting_remote: WaitingRemoteCallback | None = None,
+    sent_all_flag: dict[str, bool] | None = None,
+    cancel_event: asyncio.Event | None = None,
+) -> AsyncIterator[bytes]:
+    total = total_size if total_size is not None else path.stat().st_size
+    sent = 0
     with path.open("rb") as f:
         while True:
-            chunk = f.read(WEBDAV_STREAM_CHUNK_SIZE)
+            if cancel_event is not None and cancel_event.is_set():
+                raise asyncio.CancelledError("用户取消 WebDAV 同步")
+            chunk = await asyncio.to_thread(f.read, WEBDAV_STREAM_CHUNK_SIZE)
             if not chunk:
                 break
+            sent += len(chunk)
+            if on_progress is not None:
+                on_progress(sent, total)
             yield chunk
+    if sent_all_flag is not None:
+        sent_all_flag["done"] = True
+    if on_waiting_remote is not None:
+        on_waiting_remote()
 
 
 class WebDavClient:
@@ -228,31 +253,100 @@ class WebDavClient:
         except Exception as exc:
             return False, f"连接失败：{exc}"
 
+    async def _remote_file_matches_size(self, norm: str, expected_size: int) -> bool:
+        """大文件上传若在等待远端响应阶段超时，用轻量 HEAD/PROPFIND 检查远端是否已完整落盘，避免重复传几百 MB。"""
+        url = self.build_url(norm)
+        probe_timeout = httpx.Timeout(connect=10.0, read=20.0, write=10.0, pool=10.0)
+        try:
+            head = await self.client.head(url, timeout=probe_timeout)
+            if head.status_code == 200:
+                cl = head.headers.get("content-length")
+                if cl is not None and cl.isdigit() and int(cl) == expected_size:
+                    return True
+            if head.status_code in (405, 501):
+                pf = await self.client.request(
+                    "PROPFIND",
+                    url,
+                    headers={"Depth": "0"},
+                    timeout=probe_timeout,
+                )
+                if pf.status_code == 207:
+                    m = re.search(
+                        r"<[^:>]*:?getcontentlength>\s*(\d+)\s*</",
+                        pf.text or "",
+                        flags=re.IGNORECASE,
+                    )
+                    if m and int(m.group(1)) == expected_size:
+                        return True
+        except Exception:
+            return False
+        return False
+
     async def _put_with_retry(
         self,
         norm: str,
         build_content,
         headers: dict[str, str],
         action_label: str,
+        *,
+        max_retries: int | None = None,
+        timeout: httpx.Timeout | None = None,
+        expected_size: int | None = None,
+        sent_all_flag: dict[str, bool] | None = None,
+        cancel_event: asyncio.Event | None = None,
     ) -> None:
         url = self.build_url(norm)
-        total_attempts = 1 + len(self.RETRY_DELAYS)
+        retry_delays = self.RETRY_DELAYS if max_retries is None else self.RETRY_DELAYS[:max_retries]
+        total_attempts = 1 + len(retry_delays)
         last_err = ""
         for attempt in range(total_attempts):
+            if cancel_event is not None and cancel_event.is_set():
+                raise asyncio.CancelledError("用户取消 WebDAV 同步")
+            if sent_all_flag is not None:
+                sent_all_flag["done"] = False
             try:
-                resp = await self.client.put(url, content=build_content(), headers=headers)
+                put_kwargs: dict = {"content": build_content(), "headers": headers}
+                if timeout is not None:
+                    put_kwargs["timeout"] = timeout
+                resp = await self.client.put(url, **put_kwargs)
                 if resp.status_code in (200, 201, 204):
                     return
+                if resp.status_code in (401, 403):
+                    raise PermissionError(f"WebDAV 鉴权失败或无写入权限 (HTTP {resp.status_code})")
                 snippet = _extract_error_snippet(resp)
                 detail = f" — {snippet}" if snippet else ""
                 last_err = f"{action_label} {norm} 失败 (HTTP {resp.status_code}{detail})"
-                if resp.status_code not in _RETRYABLE_STATUS_CODES or attempt >= len(self.RETRY_DELAYS):
+                if resp.status_code not in _RETRYABLE_STATUS_CODES or attempt >= len(retry_delays):
                     raise RuntimeError(last_err)
-            except httpx.TransportError as exc:
-                last_err = f"{action_label} {norm} 网络错误：{exc}"
-                if attempt >= len(self.RETRY_DELAYS):
+            except asyncio.CancelledError:
+                raise
+            except PermissionError:
+                raise
+            except httpx.ReadTimeout as exc:
+                # 若本地已把全部字节发完，在等待 Alist/网盘转存确认阶段超时，先用 HEAD 查一次是否其实已经落盘成功
+                if (
+                    expected_size is not None
+                    and sent_all_flag is not None
+                    and sent_all_flag.get("done")
+                    and await self._remote_file_matches_size(norm, expected_size)
+                ):
+                    logger.info("WebDAV 文件 %s 响应超时但远端 HEAD 确认已完整落盘，跳过重传", norm)
+                    return
+                last_err = f"{action_label} {norm} 等待远端服务端响应超时（服务端可能正在转存大文件）"
+                if attempt >= len(retry_delays):
                     raise RuntimeError(last_err) from exc
-            delay = self.RETRY_DELAYS[attempt]
+            except httpx.WriteTimeout as exc:
+                last_err = f"{action_label} {norm} 写入数据超时（上传链路可能已中断）"
+                if attempt >= len(retry_delays):
+                    raise RuntimeError(last_err) from exc
+            except httpx.TransportError as exc:
+                err_text = str(exc) or type(exc).__name__
+                last_err = f"{action_label} {norm} 网络错误：{err_text}"
+                if attempt >= len(retry_delays):
+                    raise RuntimeError(last_err) from exc
+            if cancel_event is not None and cancel_event.is_set():
+                raise asyncio.CancelledError("用户取消 WebDAV 同步")
+            delay = retry_delays[attempt]
             if delay > 0:
                 await asyncio.sleep(delay)
         raise RuntimeError(last_err or f"{action_label} {norm} 失败")
@@ -268,7 +362,16 @@ class WebDavClient:
             "上传",
         )
 
-    async def put_file_stream(self, rel_path: str, local_path: Path, content_type: str | None = None) -> None:
+    async def put_file_stream(
+        self,
+        rel_path: str,
+        local_path: Path,
+        content_type: str | None = None,
+        *,
+        on_progress: ProgressCallback | None = None,
+        on_waiting_remote: WaitingRemoteCallback | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> None:
         norm = normalize_rel_path(rel_path)
         parent = norm.rsplit("/", 1)[0] if "/" in norm else ""
         await self.ensure_dir(parent)
@@ -276,15 +379,39 @@ class WebDavClient:
         ct = content_type or mimetypes.guess_type(local_path.name)[0] or "application/octet-stream"
         headers = {"Content-Type": ct, "Content-Length": str(size)}
         if size <= WEBDAV_INLINE_MAX_BYTES:
-            # 小文件（缩略图与常规照片）直接以定长 bytes 上传，兼容所有 WebDAV 代理与重定向重试
-            file_bytes = local_path.read_bytes()
-            await self._put_with_retry(norm, lambda: file_bytes, headers, "上传")
-        else:
+            # 小文件（缩略图与常规照片）非阻塞读盘后以定长 bytes 上传，复用长连接极速同步
+            file_bytes = await asyncio.to_thread(local_path.read_bytes)
             await self._put_with_retry(
                 norm,
-                lambda: _stream_file_chunks(local_path),
+                lambda: file_bytes,
                 headers,
+                "上传",
+                cancel_event=cancel_event,
+            )
+            if on_progress is not None:
+                on_progress(size, size)
+        else:
+            # 大文件（视频）：使用独立短连接避免复用陈旧 keep-alive 套接字卡死，
+            # 写超时 60s 快速感知断链、读超时 300s 兼容 Alist 转存网盘，且最多重试 1 次
+            large_headers = {**headers, "Connection": "close"}
+            sent_all_flag: dict[str, bool] = {"done": False}
+            await self._put_with_retry(
+                norm,
+                lambda: _stream_file_chunks(
+                    local_path,
+                    total_size=size,
+                    on_progress=on_progress,
+                    on_waiting_remote=on_waiting_remote,
+                    sent_all_flag=sent_all_flag,
+                    cancel_event=cancel_event,
+                ),
+                large_headers,
                 "流式上传",
+                max_retries=1,
+                timeout=WEBDAV_LARGE_FILE_TIMEOUT,
+                expected_size=size,
+                sent_all_flag=sent_all_flag,
+                cancel_event=cancel_event,
             )
 
     async def get_bytes(self, rel_path: str) -> bytes | None:
@@ -568,6 +695,38 @@ def build_album_snapshot(db: Session, user_id: int) -> tuple[dict, list[tuple[st
 
 
 @dataclass
+class SyncProgress:
+    running: bool = False
+    phase: str = "idle"  # idle | scanning | uploading | waiting_remote | finalizing | done | error | cancelled
+    total_files: int = 0
+    completed_files: int = 0
+    uploaded_files: int = 0
+    skipped_files: int = 0
+    failed_files: int = 0
+    current_file: str = ""
+    current_file_sent: int = 0
+    current_file_size: int = 0
+    speed_bps: int = 0
+    errors: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "running": self.running,
+            "phase": self.phase,
+            "total_files": self.total_files,
+            "completed_files": self.completed_files,
+            "uploaded_files": self.uploaded_files,
+            "skipped_files": self.skipped_files,
+            "failed_files": self.failed_files,
+            "current_file": self.current_file,
+            "current_file_sent": self.current_file_sent,
+            "current_file_size": self.current_file_size,
+            "speed_bps": self.speed_bps,
+            "errors": list(self.errors),
+        }
+
+
+@dataclass
 class SyncResult:
     status: str
     message: str
@@ -577,6 +736,7 @@ class SyncResult:
     synced_moments: int = 0
     synced_trips: int = 0
     last_sync_at: datetime | None = None
+    failed_files: int = 0
 
 
 @dataclass
@@ -602,6 +762,8 @@ def default_client_factory(server_url: str, username: str, password: str, remote
 
 
 _user_sync_locks: dict[int, asyncio.Lock] = {}
+_user_sync_progress: dict[int, SyncProgress] = {}
+_user_cancel_events: dict[int, asyncio.Event] = {}
 
 
 def _get_user_lock(user_id: int) -> asyncio.Lock:
@@ -612,12 +774,38 @@ def _get_user_lock(user_id: int) -> asyncio.Lock:
     return lock
 
 
+def get_user_sync_progress(user_id: int) -> dict:
+    prog = _user_sync_progress.get(user_id)
+    if prog is None:
+        return SyncProgress().to_dict()
+    return prog.to_dict()
+
+
+def is_user_sync_running(user_id: int) -> bool:
+    prog = _user_sync_progress.get(user_id)
+    return bool(prog and prog.running)
+
+
+def _order_media_for_upload(media_files: list[tuple[str, Path]]) -> list[tuple[str, Path, int]]:
+    """常规小图与缩略图（<=8MB）始终优先上传，大视频排在最后且按体积由小到大上传，避免单个大视频阻断照片备份。"""
+    sized: list[tuple[str, Path, int]] = []
+    for remote_rel, local_path in media_files:
+        try:
+            size = local_path.stat().st_size
+        except OSError:
+            continue
+        sized.append((remote_rel, local_path, size))
+    sized.sort(key=lambda item: (0 if item[2] <= WEBDAV_INLINE_MAX_BYTES else 1, item[2], item[0]))
+    return sized
+
+
 async def sync_user_to_webdav(
     db: Session,
     config: WebDavConfig,
     client_factory: ClientFactory = default_client_factory,
+    cancel_event: asyncio.Event | None = None,
 ) -> SyncResult:
-    """将指定用户的时光相册数据快照与照片/视频增量同步到 WebDAV。"""
+    """将指定用户的时光相册数据快照与照片/视频增量同步到 WebDAV（支持实时进度、断点落盘、照片优先与单文件容错）。"""
     lock = _get_user_lock(config.user_id)
     async with lock:
         if not config.server_url:
@@ -628,8 +816,14 @@ async def sync_user_to_webdav(
         except ValueError:
             return SyncResult(status="error", message="已保存的 WebDAV 密码无法解密（请重新输入并保存密码）")
 
+        active_cancel = cancel_event or asyncio.Event()
+        _user_cancel_events[config.user_id] = active_cancel
+
+        progress = SyncProgress(running=True, phase="scanning")
+        _user_sync_progress[config.user_id] = progress
+
         config.last_sync_status = "running"
-        config.last_sync_message = "正在同步数据与媒体文件..."
+        config.last_sync_message = "正在扫描待同步文件..."
         db.commit()
 
         try:
@@ -639,12 +833,26 @@ async def sync_user_to_webdav(
         except json.JSONDecodeError:
             prev_manifest = {}
 
-        snapshot, media_files = build_album_snapshot(db, config.user_id)
+        snapshot, raw_media_files = build_album_snapshot(db, config.user_id)
+        ordered_media = _order_media_for_upload(raw_media_files) if config.sync_media else []
+        progress.total_files = len(ordered_media)
+
         uploaded_files = 0
         skipped_files = 0
         deleted_files = 0
+        failed_items: list[tuple[str, str]] = []
+        consecutive_failures = 0
+        unsaved_checkpoint_count = 0
         new_manifest: dict[str, dict] = dict(prev_manifest)
-        local_rel_set = {rel for rel, _ in media_files}
+        local_rel_set = {rel for rel, _ in raw_media_files}
+
+        def _persist_checkpoint() -> None:
+            nonlocal unsaved_checkpoint_count
+            config.synced_manifest_json = json.dumps(new_manifest, ensure_ascii=False)
+            config.last_sync_uploaded_files = uploaded_files
+            config.last_sync_skipped_files = skipped_files
+            db.commit()
+            unsaved_checkpoint_count = 0
 
         try:
             async with client_factory(
@@ -656,8 +864,16 @@ async def sync_user_to_webdav(
                 await client.ensure_dir("data")
 
                 if config.sync_media:
-                    for remote_rel, local_path in media_files:
-                        stat = local_path.stat()
+                    for remote_rel, local_path, size in ordered_media:
+                        if active_cancel.is_set():
+                            raise asyncio.CancelledError("用户取消 WebDAV 同步")
+
+                        try:
+                            stat = local_path.stat()
+                        except OSError:
+                            progress.completed_files += 1
+                            continue
+
                         prev = prev_manifest.get(remote_rel)
                         if (
                             isinstance(prev, dict)
@@ -665,17 +881,81 @@ async def sync_user_to_webdav(
                             and prev.get("mtime_ns") == stat.st_mtime_ns
                         ):
                             skipped_files += 1
+                            progress.skipped_files = skipped_files
+                            progress.completed_files += 1
                             continue
-                        await client.put_file_stream(remote_rel, local_path)
-                        new_manifest[remote_rel] = {
-                            "size": stat.st_size,
-                            "mtime_ns": stat.st_mtime_ns,
-                            "synced_at": _iso_utc(_utc_now()),
-                        }
-                        uploaded_files += 1
 
-                    if config.sync_delete:
+                        progress.phase = "uploading"
+                        progress.current_file = remote_rel
+                        progress.current_file_sent = 0
+                        progress.current_file_size = stat.st_size
+                        progress.speed_bps = 0
+                        file_started = time.monotonic()
+
+                        def _on_progress(sent: int, total: int) -> None:
+                            progress.current_file_sent = sent
+                            progress.current_file_size = total
+                            elapsed = max(0.05, time.monotonic() - file_started)
+                            progress.speed_bps = int(sent / elapsed)
+
+                        def _on_waiting_remote() -> None:
+                            progress.phase = "waiting_remote"
+                            progress.current_file_sent = stat.st_size
+                            progress.speed_bps = 0
+
+                        try:
+                            await client.put_file_stream(
+                                remote_rel,
+                                local_path,
+                                on_progress=_on_progress,
+                                on_waiting_remote=_on_waiting_remote,
+                                cancel_event=active_cancel,
+                            )
+                            new_manifest[remote_rel] = {
+                                "size": stat.st_size,
+                                "mtime_ns": stat.st_mtime_ns,
+                                "synced_at": _iso_utc(_utc_now()),
+                            }
+                            uploaded_files += 1
+                            consecutive_failures = 0
+                            unsaved_checkpoint_count += 1
+                            progress.uploaded_files = uploaded_files
+                            progress.completed_files += 1
+
+                            if (
+                                stat.st_size > WEBDAV_INLINE_MAX_BYTES
+                                or unsaved_checkpoint_count >= _CHECKPOINT_SMALL_FILE_INTERVAL
+                            ):
+                                _persist_checkpoint()
+                        except asyncio.CancelledError:
+                            raise
+                        except PermissionError:
+                            raise
+                        except Exception as file_exc:
+                            err_text = str(file_exc)
+                            if password:
+                                err_text = err_text.replace(password, "***")
+                            logger.warning(
+                                "WebDAV 单文件上传失败 (user_id=%s, file=%s): %s",
+                                config.user_id,
+                                remote_rel,
+                                err_text,
+                            )
+                            failed_items.append((remote_rel, err_text))
+                            consecutive_failures += 1
+                            progress.failed_files = len(failed_items)
+                            progress.completed_files += 1
+                            if len(progress.errors) < 20:
+                                progress.errors.append(f"{remote_rel}：{err_text}")
+                            if unsaved_checkpoint_count > 0:
+                                _persist_checkpoint()
+                            if consecutive_failures >= _MAX_CONSECUTIVE_FILE_FAILURES:
+                                break
+
+                    if config.sync_delete and not failed_items and not active_cancel.is_set():
                         for stale_rel in list(new_manifest.keys()):
+                            if active_cancel.is_set():
+                                raise asyncio.CancelledError("用户取消 WebDAV 同步")
                             if stale_rel not in local_rel_set:
                                 delete_target = (
                                     stale_rel
@@ -686,12 +966,48 @@ async def sync_user_to_webdav(
                                 del new_manifest[stale_rel]
                                 deleted_files += 1
 
+                if active_cancel.is_set():
+                    raise asyncio.CancelledError("用户取消 WebDAV 同步")
+
+                progress.phase = "finalizing"
+                progress.current_file = SNAPSHOT_REL_PATH
+                progress.current_file_sent = 0
+                progress.current_file_size = 0
+                progress.speed_bps = 0
+
                 snap_bytes = json.dumps(snapshot, ensure_ascii=False, indent=2).encode("utf-8")
                 await client.put_bytes(SNAPSHOT_REL_PATH, snap_bytes, content_type="application/json; charset=utf-8")
                 manifest_bytes = json.dumps(new_manifest, ensure_ascii=False, indent=2).encode("utf-8")
                 await client.put_bytes(MANIFEST_REL_PATH, manifest_bytes, content_type="application/json; charset=utf-8")
 
             now = _utc_now()
+            if failed_items:
+                first_err = failed_items[0][1]
+                more = f" 等 {len(failed_items)} 项" if len(failed_items) > 1 else ""
+                summary = (
+                    f"部分文件同步失败：已上传 {uploaded_files} 项、跳过 {skipped_files} 项，"
+                    f"失败 {len(failed_items)} 项（{first_err}{more}）；其余照片与数据快照已保存"
+                )
+                config.last_sync_at = now.replace(tzinfo=None)
+                config.last_sync_status = "error"
+                config.last_sync_message = summary
+                config.last_sync_uploaded_files = uploaded_files
+                config.last_sync_skipped_files = skipped_files
+                config.synced_manifest_json = json.dumps(new_manifest, ensure_ascii=False)
+                db.commit()
+                progress.phase = "error"
+                return SyncResult(
+                    status="error",
+                    message=summary,
+                    uploaded_files=uploaded_files,
+                    skipped_files=skipped_files,
+                    deleted_files=deleted_files,
+                    synced_moments=len(snapshot["moments"]),
+                    synced_trips=len(snapshot["trips"]),
+                    last_sync_at=now,
+                    failed_files=len(failed_items),
+                )
+
             msg_parts = [
                 f"已同步 {len(snapshot['moments'])} 条时光记录、{len(snapshot['trips'])} 次旅行"
             ]
@@ -709,6 +1025,7 @@ async def sync_user_to_webdav(
             config.synced_manifest_json = json.dumps(new_manifest, ensure_ascii=False)
             db.commit()
 
+            progress.phase = "done"
             return SyncResult(
                 status="success",
                 message=summary,
@@ -718,6 +1035,28 @@ async def sync_user_to_webdav(
                 synced_moments=len(snapshot["moments"]),
                 synced_trips=len(snapshot["trips"]),
                 last_sync_at=now,
+            )
+        except asyncio.CancelledError:
+            logger.info("WebDAV 同步已手动取消 (user_id=%s, uploaded=%s)", config.user_id, uploaded_files)
+            if uploaded_files > 0 or deleted_files > 0:
+                config.synced_manifest_json = json.dumps(new_manifest, ensure_ascii=False)
+                config.last_sync_uploaded_files = uploaded_files
+                config.last_sync_skipped_files = skipped_files
+            config.last_sync_status = "cancelled"
+            config.last_sync_message = (
+                f"已手动停止同步（已保留本次成功上传的 {uploaded_files} 个文件进度，下次将自动续传）"
+            )
+            db.commit()
+            progress.phase = "cancelled"
+            return SyncResult(
+                status="cancelled",
+                message=config.last_sync_message,
+                uploaded_files=uploaded_files,
+                skipped_files=skipped_files,
+                deleted_files=deleted_files,
+                synced_moments=len(snapshot["moments"]),
+                synced_trips=len(snapshot["trips"]),
+                failed_files=len(failed_items),
             )
         except Exception as exc:
             err_msg = str(exc)
@@ -732,12 +1071,20 @@ async def sync_user_to_webdav(
             config.last_sync_status = "error"
             config.last_sync_message = f"同步失败：{err_msg}"
             db.commit()
+            progress.phase = "error"
             return SyncResult(
                 status="error",
                 message=config.last_sync_message,
                 uploaded_files=uploaded_files,
                 skipped_files=skipped_files,
+                failed_files=len(failed_items),
             )
+        finally:
+            progress.running = False
+            progress.current_file = ""
+            progress.speed_bps = 0
+            if _user_cancel_events.get(config.user_id) is active_cancel:
+                _user_cancel_events.pop(config.user_id, None)
 
 
 async def restore_user_from_webdav(
@@ -971,13 +1318,14 @@ async def restore_user_from_webdav(
 
 
 class WebDavAutoSyncManager:
-    """后台定时轮询 + 数据变更 10 秒防抖自动同步管理器（TESTING=1 时不启动）。"""
+    """后台定时轮询、数据变更 10 秒防抖自动同步、手动后台触发与取消管理器。"""
 
     def __init__(self):
         self._loop: asyncio.AbstractEventLoop | None = None
         self._poll_task: asyncio.Task | None = None
         self._debounce_handles: dict[int, asyncio.TimerHandle] = {}
         self._running_tasks: set[asyncio.Task] = set()
+        self._user_tasks: dict[int, asyncio.Task] = {}
 
     def start(self) -> None:
         if os.environ.get("TESTING") == "1":
@@ -986,9 +1334,25 @@ class WebDavAutoSyncManager:
             self._loop = asyncio.get_running_loop()
         except RuntimeError:
             return
+        self._recover_stale_running_states()
         if self._poll_task is None or self._poll_task.done():
             self._poll_task = self._loop.create_task(self._poll_loop())
             logger.info("WebDAV 自动同步后台调度器已启动")
+
+    def _recover_stale_running_states(self) -> None:
+        """容器重启后清理残留的 running 状态，避免前端长期卡在“同步中”或定时任务跳过。"""
+        db = db_module.SessionLocal()
+        try:
+            stale = db.query(WebDavConfig).filter(WebDavConfig.last_sync_status == "running").all()
+            if stale:
+                for cfg in stale:
+                    cfg.last_sync_status = "error"
+                    cfg.last_sync_message = "上次同步因服务重启中断，已保留断点，下次同步将自动续传"
+                db.commit()
+        except Exception as exc:
+            logger.warning("清理 WebDAV 残留同步状态失败: %s", exc)
+        finally:
+            db.close()
 
     async def stop(self) -> None:
         for handle in self._debounce_handles.values():
@@ -1001,10 +1365,70 @@ class WebDavAutoSyncManager:
             except asyncio.CancelledError:
                 pass
         self._poll_task = None
+        for ev in _user_cancel_events.values():
+            ev.set()
         for task in list(self._running_tasks):
             task.cancel()
         self._running_tasks.clear()
+        self._user_tasks.clear()
         self._loop = None
+
+    def start_background_sync(
+        self,
+        user_id: int,
+        client_factory: ClientFactory = default_client_factory,
+    ) -> tuple[bool, str]:
+        """立即在后台启动一次手动同步（不阻塞 HTTP 请求，防止 Nginx/网关超时）。"""
+        existing = self._user_tasks.get(user_id)
+        if (existing is not None and not existing.done()) or is_user_sync_running(user_id):
+            return False, "同步任务已在后台进行中，请查看实时进度"
+
+        loop = asyncio.get_running_loop()
+        old_debounce = self._debounce_handles.pop(user_id, None)
+        if old_debounce is not None:
+            old_debounce.cancel()
+
+        cancel_ev = asyncio.Event()
+        _user_cancel_events[user_id] = cancel_ev
+        _user_sync_progress[user_id] = SyncProgress(running=True, phase="scanning")
+
+        async def _runner() -> None:
+            db = db_module.SessionLocal()
+            try:
+                cfg = db.query(WebDavConfig).filter(WebDavConfig.user_id == user_id).first()
+                if not cfg or not cfg.server_url:
+                    return
+                await sync_user_to_webdav(
+                    db,
+                    cfg,
+                    client_factory=client_factory,
+                    cancel_event=cancel_ev,
+                )
+            except Exception as exc:
+                logger.warning("后台手动 WebDAV 同步异常 (user_id=%s): %s", user_id, exc)
+            finally:
+                db.close()
+                if self._user_tasks.get(user_id) is task:
+                    self._user_tasks.pop(user_id, None)
+
+        task = loop.create_task(_runner())
+        self._user_tasks[user_id] = task
+        self._running_tasks.add(task)
+        task.add_done_callback(self._running_tasks.discard)
+        return True, "已在后台开始同步，请查看下方实时进度"
+
+    def cancel_sync(self, user_id: int) -> bool:
+        """请求取消当前用户的正在运行同步任务（会保留已上传文件的断点进度）。"""
+        triggered = False
+        ev = _user_cancel_events.get(user_id)
+        if ev is not None:
+            ev.set()
+            triggered = True
+        task = self._user_tasks.get(user_id)
+        if task is not None and not task.done():
+            task.cancel()
+            triggered = True
+        return triggered or is_user_sync_running(user_id)
 
     def schedule_debounced_sync(self, user_id: int, delay_seconds: float = 10.0) -> None:
         if os.environ.get("TESTING") == "1" or self._loop is None or self._loop.is_closed():
@@ -1031,7 +1455,11 @@ class WebDavAutoSyncManager:
         self._debounce_handles.pop(user_id, None)
         if self._loop is None or self._loop.is_closed():
             return
+        existing = self._user_tasks.get(user_id)
+        if (existing is not None and not existing.done()) or is_user_sync_running(user_id):
+            return
         task = self._loop.create_task(self._run_user_sync(user_id, require_on_change))
+        self._user_tasks[user_id] = task
         self._running_tasks.add(task)
         task.add_done_callback(self._running_tasks.discard)
 
@@ -1048,6 +1476,9 @@ class WebDavAutoSyncManager:
             logger.warning("后台 WebDAV 自动同步异常 (user_id=%s): %s", user_id, exc)
         finally:
             db.close()
+            cur = self._user_tasks.get(user_id)
+            if cur is not None and cur.done():
+                self._user_tasks.pop(user_id, None)
 
     async def _poll_loop(self) -> None:
         while True:
@@ -1066,7 +1497,7 @@ class WebDavAutoSyncManager:
                         .all()
                     )
                     for cfg in configs:
-                        if not cfg.server_url or cfg.last_sync_status == "running":
+                        if not cfg.server_url or is_user_sync_running(cfg.user_id):
                             continue
                         if cfg.last_sync_at is None or (
                             now_naive - cfg.last_sync_at

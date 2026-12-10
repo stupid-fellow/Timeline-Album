@@ -93,9 +93,35 @@ class WebDavSyncResponse(BaseModel):
     uploaded_files: int = 0
     skipped_files: int = 0
     deleted_files: int = 0
+    failed_files: int = 0
     synced_moments: int = 0
     synced_trips: int = 0
     last_sync_at: str | None = None
+
+
+class WebDavProgressResponse(BaseModel):
+    running: bool = False
+    phase: str = "idle"
+    total_files: int = 0
+    completed_files: int = 0
+    uploaded_files: int = 0
+    skipped_files: int = 0
+    failed_files: int = 0
+    current_file: str = ""
+    current_file_sent: int = 0
+    current_file_size: int = 0
+    speed_bps: int = 0
+    errors: list[str] = Field(default_factory=list)
+    last_sync_status: str = "idle"
+    last_sync_message: str = ""
+    last_sync_at: str | None = None
+    last_sync_uploaded_files: int = 0
+    last_sync_skipped_files: int = 0
+
+
+class WebDavCancelResponse(BaseModel):
+    cancelled: bool
+    message: str
 
 
 class WebDavRestoreResponse(BaseModel):

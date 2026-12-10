@@ -294,9 +294,35 @@ export interface WebDavSyncResponse {
   uploaded_files: number
   skipped_files: number
   deleted_files: number
+  failed_files?: number
   synced_moments: number
   synced_trips: number
   last_sync_at: string | null
+}
+
+export interface WebDavProgressResponse {
+  running: boolean
+  phase: 'idle' | 'scanning' | 'uploading' | 'waiting_remote' | 'finalizing' | 'done' | 'error' | 'cancelled' | string
+  total_files: number
+  completed_files: number
+  uploaded_files: number
+  skipped_files: number
+  failed_files: number
+  current_file: string
+  current_file_sent: number
+  current_file_size: number
+  speed_bps: number
+  errors: string[]
+  last_sync_status: string
+  last_sync_message: string
+  last_sync_at: string | null
+  last_sync_uploaded_files: number
+  last_sync_skipped_files: number
+}
+
+export interface WebDavCancelResponse {
+  cancelled: boolean
+  message: string
 }
 
 export interface WebDavRestoreResponse {

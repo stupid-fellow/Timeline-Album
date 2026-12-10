@@ -1,14 +1,16 @@
 """WebDAV 自动同步配置、连通性测试、立即增量同步与远端恢复接口。"""
 from datetime import timezone
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import get_current_user_id
 from app.models.webdav import WebDavConfig
 from app.schemas.webdav import (
+    WebDavCancelResponse,
     WebDavConfigResponse,
     WebDavConfigUpdate,
+    WebDavProgressResponse,
     WebDavRestoreResponse,
     WebDavSyncResponse,
     WebDavTestRequest,
@@ -16,7 +18,10 @@ from app.schemas.webdav import (
 )
 from app.utils.webdav_crypto import decrypt_secret, encrypt_secret
 from app.utils.webdav_sync import (
+    auto_sync_manager,
     default_client_factory,
+    get_user_sync_progress,
+    is_user_sync_running,
     restore_user_from_webdav,
     sync_user_to_webdav,
 )
@@ -38,6 +43,12 @@ def _iso_utc(dt) -> str | None:
 def _config_to_response(cfg: WebDavConfig | None) -> WebDavConfigResponse:
     if cfg is None:
         return WebDavConfigResponse()
+    live_running = is_user_sync_running(cfg.user_id)
+    effective_status = cfg.last_sync_status or "idle"
+    if live_running:
+        effective_status = "running"
+    elif effective_status == "running":
+        effective_status = "idle"
     return WebDavConfigResponse(
         enabled=bool(cfg.enabled),
         server_url=cfg.server_url or "",
@@ -49,7 +60,7 @@ def _config_to_response(cfg: WebDavConfig | None) -> WebDavConfigResponse:
         sync_media=bool(cfg.sync_media),
         sync_delete=bool(cfg.sync_delete),
         last_sync_at=_iso_utc(cfg.last_sync_at),
-        last_sync_status=cfg.last_sync_status or "idle",
+        last_sync_status=effective_status,
         last_sync_message=cfg.last_sync_message or "",
         last_sync_uploaded_files=cfg.last_sync_uploaded_files or 0,
         last_sync_skipped_files=cfg.last_sync_skipped_files or 0,
@@ -130,12 +141,26 @@ async def test_webdav_connection(
 
 @router.post("/sync", response_model=WebDavSyncResponse)
 async def trigger_webdav_sync(
+    background: bool = Query(default=False, description="为 true 时立即在后台异步执行，避免长耗时大视频同步触发网关超时"),
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
     cfg = db.query(WebDavConfig).filter(WebDavConfig.user_id == user_id).first()
     if cfg is None or not cfg.server_url:
         raise HTTPException(status_code=400, detail="请先保存 WebDAV 服务器配置")
+
+    if background:
+        _started, message = auto_sync_manager.start_background_sync(
+            user_id,
+            client_factory=_client_factory,
+        )
+        return WebDavSyncResponse(
+            status="running",
+            message=message,
+            uploaded_files=cfg.last_sync_uploaded_files or 0,
+            skipped_files=cfg.last_sync_skipped_files or 0,
+            last_sync_at=_iso_utc(cfg.last_sync_at),
+        )
 
     res = await sync_user_to_webdav(db, cfg, client_factory=_client_factory)
     return WebDavSyncResponse(
@@ -144,9 +169,43 @@ async def trigger_webdav_sync(
         uploaded_files=res.uploaded_files,
         skipped_files=res.skipped_files,
         deleted_files=res.deleted_files,
+        failed_files=res.failed_files,
         synced_moments=res.synced_moments,
         synced_trips=res.synced_trips,
         last_sync_at=_iso_utc(res.last_sync_at),
+    )
+
+
+@router.get("/progress", response_model=WebDavProgressResponse)
+def get_webdav_progress(
+    user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    prog = get_user_sync_progress(user_id)
+    cfg = db.query(WebDavConfig).filter(WebDavConfig.user_id == user_id).first()
+    effective_status = (cfg.last_sync_status or "idle") if cfg else "idle"
+    if prog["running"]:
+        effective_status = "running"
+    elif effective_status == "running":
+        effective_status = "idle"
+    return WebDavProgressResponse(
+        **prog,
+        last_sync_status=effective_status,
+        last_sync_message=(cfg.last_sync_message or "") if cfg else "",
+        last_sync_at=_iso_utc(cfg.last_sync_at) if cfg else None,
+        last_sync_uploaded_files=(cfg.last_sync_uploaded_files or 0) if cfg else 0,
+        last_sync_skipped_files=(cfg.last_sync_skipped_files or 0) if cfg else 0,
+    )
+
+
+@router.post("/cancel", response_model=WebDavCancelResponse)
+def cancel_webdav_sync(
+    user_id: int = Depends(get_current_user_id),
+):
+    cancelled = auto_sync_manager.cancel_sync(user_id)
+    return WebDavCancelResponse(
+        cancelled=cancelled,
+        message="已发送停止信号，正在保存已完成文件的断点进度..." if cancelled else "当前没有正在进行的同步任务",
     )
 
 

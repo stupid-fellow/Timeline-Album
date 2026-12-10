@@ -1,7 +1,9 @@
 import request from './request'
 import type {
+  WebDavCancelResponse,
   WebDavConfigResponse,
   WebDavConfigUpdatePayload,
+  WebDavProgressResponse,
   WebDavRestoreResponse,
   WebDavSyncResponse,
   WebDavTestResponse,
@@ -26,9 +28,22 @@ export function testWebDavConnection(payload: {
   })
 }
 
-export function triggerWebDavSync() {
+export function triggerWebDavSync(options?: { background?: boolean }) {
   return request.post<WebDavSyncResponse>('/webdav/sync', undefined, {
-    timeout: 0,
+    params: options?.background ? { background: true } : undefined,
+    timeout: options?.background ? 30000 : 0,
+  })
+}
+
+export function getWebDavProgress() {
+  return request.get<WebDavProgressResponse>('/webdav/progress', {
+    timeout: 15000,
+  })
+}
+
+export function cancelWebDavSync() {
+  return request.post<WebDavCancelResponse>('/webdav/cancel', undefined, {
+    timeout: 15000,
   })
 }
 
