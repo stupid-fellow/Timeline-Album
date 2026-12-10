@@ -578,7 +578,7 @@ onUnmounted(() => {
       id="map-container"
       class="map-container"
       role="application"
-      :aria-label="`旅行足迹地图：${stats.trip_count} 次旅行、${stats.city_count} 座城市、${stats.location_count} 个地点，图层与路线控件见上方面板`"
+      :aria-label="`时光相册轨迹地图：${stats.trip_count} 次旅行、${stats.city_count} 座城市、${stats.location_count} 个地点，图层与路线控件见上方面板`"
     ></div>
 
     <!-- 离线：地图脚本取不到，盖在空白的地图区域上说明原因。

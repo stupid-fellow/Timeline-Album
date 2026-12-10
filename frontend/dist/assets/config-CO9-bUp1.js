@@ -1,0 +1,1 @@
+import{c as e}from"./index-FZru9zu6.js";async function t(){let{data:t}=await e.get(`/config`);return t}export{t};

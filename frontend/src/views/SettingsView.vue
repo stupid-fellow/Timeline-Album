@@ -521,11 +521,11 @@ const railItems = [
           <div class="about-grid">
             <div class="about-item">
               <span class="about-label">应用名称</span>
-              <span class="about-value">旅行足迹地图</span>
+              <span class="about-value">时光相册（Timeline Album）</span>
             </div>
             <div class="about-item">
               <span class="about-label">版本</span>
-              <span class="about-value">v1.1.1</span>
+              <span class="about-value">v1.2.0</span>
             </div>
             <div class="about-item">
               <span class="about-label">技术栈</span>
@@ -533,7 +533,20 @@ const railItems = [
             </div>
             <div class="about-item">
               <span class="about-label">地图服务</span>
-              <span class="about-value">高德地图 JS API v2.0</span>
+              <span class="about-value">Leaflet（全球 ArcGIS / OSM / 卫星 / 高德）</span>
+            </div>
+            <div class="about-item">
+              <span class="about-label">云端备份</span>
+              <span class="about-value">WebDAV 增量同步（按日期与地点归档）</span>
+            </div>
+            <div class="about-item">
+              <span class="about-label">开源仓库</span>
+              <a
+                class="about-value about-link"
+                href="https://github.com/stupid-fellow/Timeline-Album"
+                target="_blank"
+                rel="noopener noreferrer"
+              >stupid-fellow/Timeline-Album</a>
             </div>
           </div>
         </section>
@@ -1047,6 +1060,15 @@ const railItems = [
   font-size: var(--text-sm);
   font-weight: var(--fw-medium);
   color: var(--color-ink);
+}
+
+.about-link {
+  color: var(--color-primary);
+  text-decoration: none;
+}
+
+.about-link:hover {
+  text-decoration: underline;
 }
 
 /* ========== 响应式 ========== */

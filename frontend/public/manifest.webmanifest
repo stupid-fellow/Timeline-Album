@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "旅行足迹",
-  "short_name": "旅行足迹",
-  "description": "私人旅行足迹记录：在地图上标记走过的城市与路线",
+  "name": "时光相册",
+  "short_name": "时光相册",
+  "description": "自托管个人时光主轴相册：以时间为主轴串联地点、照片、视频与全球时空轨迹",
   "lang": "zh-CN",
   "dir": "ltr",
   "start_url": "/",
@@ -44,8 +44,8 @@
       ]
     },
     {
-      "name": "时间线",
-      "url": "/timeline",
+      "name": "时光主轴",
+      "url": "/",
       "icons": [
         {
           "src": "/icons/shortcut-timeline-96.png",
