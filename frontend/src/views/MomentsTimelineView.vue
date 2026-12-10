@@ -210,7 +210,7 @@ function openViewer(photos: Photo[], index: number) {
             <el-icon><MapLocation /></el-icon>
             <span>{{ showMapPanel ? '收起轨迹地图' : '展开轨迹地图' }}</span>
           </button>
-          <button type="button" class="map-toggle-btn" data-testid="batch-upload-open-btn" @click="batchModalVisible = true">
+          <button type="button" class="batch-import-btn" data-testid="batch-upload-open-btn" @click="batchModalVisible = true">
             <el-icon><FolderAdd /></el-icon>
             <span>批量智能导入</span>
           </button>
@@ -487,11 +487,13 @@ function openViewer(photos: Photo[], index: number) {
 
 .hero-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }
 
-.toggle-map-btn {
+.toggle-map-btn,
+.batch-import-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -501,7 +503,17 @@ function openViewer(photos: Photo[], index: number) {
   background: var(--color-surface);
   color: var(--color-ink);
   font-size: var(--text-sm);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
   cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+
+.toggle-map-btn:hover,
+.batch-import-btn:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+  background: var(--color-primary-soft);
 }
 
 .toggle-map-btn.active {
