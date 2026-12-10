@@ -128,6 +128,7 @@ class WebDavClient:
     """兼容坚果云 / Alist / Nextcloud / 群晖 NAS 的异步 WebDAV 客户端。"""
 
     RETRY_DELAYS: tuple[float, ...] = (1.0, 2.5)
+    POST_TIMEOUT_PROBE_DELAY: float = 3.0
 
     def __init__(
         self,
@@ -318,6 +319,23 @@ class WebDavClient:
                     return
                 if resp.status_code in (401, 403):
                     raise PermissionError(f"WebDAV 鉴权失败或无写入权限 (HTTP {resp.status_code})")
+                # 若本地已 100% 发完大文件字节，但外层反代（如 Lucky/Nginx）在等 Alist 转存期间返回 502/504 网关超时，
+                # 稍等片刻后用 HEAD/PROPFIND 核验远端是否已完整落盘，确认落盘则直接判成功不再重复上传
+                if (
+                    resp.status_code in (502, 504)
+                    and expected_size is not None
+                    and sent_all_flag is not None
+                    and sent_all_flag.get("done")
+                ):
+                    if self.POST_TIMEOUT_PROBE_DELAY > 0:
+                        await asyncio.sleep(self.POST_TIMEOUT_PROBE_DELAY)
+                    if await self._remote_file_matches_size(norm, expected_size):
+                        logger.info(
+                            "WebDAV 文件 %s 收到网关 HTTP %s，但远端 HEAD 确认已完整落盘，跳过重传",
+                            norm,
+                            resp.status_code,
+                        )
+                        return
                 snippet = _extract_error_snippet(resp)
                 detail = f" — {snippet}" if snippet else ""
                 last_err = f"{action_label} {norm} 失败 (HTTP {resp.status_code}{detail})"
@@ -404,6 +422,12 @@ class WebDavClient:
             if on_progress is not None:
                 on_progress(size, size)
         else:
+            # 上传大视频前先做一次轻量 HEAD/PROPFIND 核验：如果上轮网关 504 后 Alist 后台其实已经落盘成功，直接跳过免重复传
+            if await self._remote_file_matches_size(norm, size):
+                logger.info("WebDAV 大文件 %s 远端已存在且大小一致，跳过重复上传", norm)
+                if on_progress is not None:
+                    on_progress(size, size)
+                return
             # 大文件（视频）：使用独立短连接避免复用陈旧 keep-alive 套接字卡死，
             # 写超时 60s 快速感知断链、读超时 300s 兼容 Alist 转存网盘，且最多重试 1 次
             large_headers = {**headers, "Connection": "close"}

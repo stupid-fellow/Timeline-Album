@@ -841,3 +841,80 @@ class TestWebDavSyncApi:
         assert "/dav/时光相册/data/sync_manifest.json" in deleted_paths
         snap = json.loads(fake.files["/dav/时光相册/data/album_snapshot.json"].decode("utf-8"))
         assert len(snap["moments"][0]["photos"]) == 2
+
+    def test_large_video_504_gateway_timeout_recovers_via_head_and_precheck(
+        self, client, auth_headers, db_session, upload_dir, monkeypatch
+    ):
+        """大视频传完字节后被 Lucky/反代返回 HTTP 504，若 HEAD 确认 Alist 已落盘则直接判定成功且不重复上传。"""
+        from app.api import webdav as webdav_api
+        from app.models.photo import Photo
+        from app.utils import webdav_sync
+
+        monkeypatch.setattr(webdav_sync, "WEBDAV_INLINE_MAX_BYTES", 2048)
+        monkeypatch.setattr(webdav_sync, "WEBDAV_STREAM_CHUNK_SIZE", 512)
+        monkeypatch.setattr(webdav_sync.WebDavClient, "RETRY_DELAYS", (0.0, 0.0))
+        monkeypatch.setattr(webdav_sync.WebDavClient, "POST_TIMEOUT_PROBE_DELAY", 0.0)
+
+        fake = FakeWebDavServer(username="davuser", password="davpass")
+        base_handler = fake.handler
+
+        async def lucky_504_handler(request: httpx.Request) -> httpx.Response:
+            path = unquote(request.url.path).rstrip("/") or "/"
+            if request.method.upper() == "PUT" and path.endswith(".mp4"):
+                body = await request.aread()
+                # Alist 实际收完并保存了视频，但外层 Lucky 反代返回了 504 Gateway Timeout
+                fake.files[path] = body
+                fake.put_counts[path] = fake.put_counts.get(path, 0) + 1
+                return httpx.Response(504, text="Lucky Warning 504 Gateway Timeout Lucky /web")
+            return await base_handler(request)
+
+        transport = httpx.MockTransport(lucky_504_handler)
+        monkeypatch.setattr(
+            webdav_api,
+            "_client_factory",
+            lambda u, user, pw, rp: webdav_sync.WebDavClient(u, user, pw, rp, transport=transport),
+        )
+
+        client.put(
+            "/api/webdav/config",
+            json={
+                "enabled": True,
+                "server_url": "https://dav.example.com/dav/",
+                "username": "davuser",
+                "password": "davpass",
+                "remote_path": "/时光相册",
+                "auto_sync_interval_minutes": 60,
+                "sync_on_change": True,
+                "sync_media": True,
+                "sync_delete": False,
+            },
+            headers=auth_headers,
+        )
+
+        mid = client.post(
+            "/api/moments",
+            json={"happened_at": "2025-06-02T15:00:00Z", "location_name": "南充", "city": "四川"},
+            headers=auth_headers,
+        ).json()["id"]
+        video_rel = "20250602_230223_380.mp4"
+        video_bytes = b"m" * 5000
+        (upload_dir / video_rel).write_bytes(video_bytes)
+        db_session.add(
+            Photo(
+                moment_id=mid,
+                original_path=video_rel,
+                thumbnail_path="",
+                file_name="20250602_230223_380.mp4",
+                file_size=len(video_bytes),
+                media_type="video",
+                mime_type="video/mp4",
+            )
+        )
+        db_session.commit()
+
+        res = client.post("/api/webdav/sync", headers=auth_headers)
+        assert res.status_code == 200
+        assert res.json()["status"] == "success"
+        assert res.json()["uploaded_files"] == 1
+        video_remote = "/dav/时光相册/photos/2025-06-02_四川-南充/20250602_230223_380.mp4"
+        assert fake.put_counts[video_remote] == 1
