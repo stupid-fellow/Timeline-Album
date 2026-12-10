@@ -148,3 +148,62 @@ async def reverse_geocode(lat: float, lng: float) -> GeocodeResult | None:
         _cache.clear()
     _cache[cache_key] = result
     return result
+
+
+async def search_places_osm(keywords: str, city: str = "", limit: int = 10) -> list[dict]:
+    """免 Key 降级地点关键词搜索（OSM Nominatim 中文优先），返回与高德 POI 一致的结构。"""
+    q = f"{city.strip()} {keywords.strip()}".strip() if city.strip() else keywords.strip()
+    if not q:
+        return []
+    client = await _get_geocode_client()
+    try:
+        resp = await client.get(
+            "https://nominatim.openstreetmap.org/search",
+            params={
+                "q": q,
+                "format": "jsonv2",
+                "addressdetails": 1,
+                "limit": max(1, min(limit, 15)),
+                "accept-language": "zh-CN,zh;q=0.9,en;q=0.5",
+            },
+        )
+        if resp.status_code != 200:
+            return []
+        raw_items = resp.json()
+        if not isinstance(raw_items, list):
+            return []
+    except Exception as exc:
+        logger.info("OSM 地点搜索失败（已降级返回空）: %s", exc)
+        return []
+
+    results: list[dict] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            lat = float(item["lat"])
+            lng = float(item["lon"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        addr = item.get("address") or {}
+        province = _as_str(addr.get("state") or addr.get("province"))
+        city_name = _as_str(
+            addr.get("city")
+            or addr.get("municipality")
+            or addr.get("town")
+            or addr.get("county")
+            or province
+        )
+        display = _as_str(item.get("display_name"))
+        name = _as_str(item.get("name")) or (display.split(",")[0].strip() if display else keywords)
+        results.append(
+            {
+                "name": name[:200],
+                "address": (display or name)[:500],
+                "location": {"lng": round(lng, 6), "lat": round(lat, 6)},
+                "cityname": city_name[:50],
+                "pname": province[:50],
+                "coord_system": "wgs84",
+            }
+        )
+    return results

@@ -7,6 +7,7 @@ enableAutoUnmount(afterEach)
 const apiMocks = vi.hoisted(() => ({
   getMoments: vi.fn(),
   inspectExif: vi.fn(),
+  reverseGeocode: vi.fn(),
   createMoment: vi.fn(),
   updateMoment: vi.fn(),
   deleteMoment: vi.fn(),
@@ -18,6 +19,7 @@ const apiMocks = vi.hoisted(() => ({
 vi.mock('../../api/moments', () => ({
   getMoments: apiMocks.getMoments,
   inspectExif: apiMocks.inspectExif,
+  reverseGeocode: apiMocks.reverseGeocode,
   createMoment: apiMocks.createMoment,
   updateMoment: apiMocks.updateMoment,
   deleteMoment: apiMocks.deleteMoment,
@@ -257,5 +259,42 @@ describe('MomentsTimelineView & MomentUploadModal', () => {
     await wrapper.get('.btn-secondary').trigger('click')
     expect(wrapper.emitted('saved')).toHaveLength(1)
     expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
+  it('shows a clear hint for no-EXIF photos and auto-geocodes when picking coordinates on map', async () => {
+    apiMocks.inspectExif.mockResolvedValueOnce({
+      data: { taken_at: null, latitude: null, longitude: null, geocode: null },
+    })
+    apiMocks.reverseGeocode.mockResolvedValueOnce({
+      data: { location_name: '白堤', address: '杭州市西湖区白堤', city: '杭州市', province: '浙江省' },
+    })
+    const wrapper = mount(MomentUploadModal, {
+      props: {
+        visible: true,
+        editingMoment: null,
+        recentLocations: [],
+        amapConfigured: false,
+        maxImageSize: 20 * 1024 * 1024,
+        maxVideoSize: 2 * 1024 * 1024 * 1024,
+      },
+      global: { stubs: { MomentRouteMap: MomentRouteMapStub, ElIcon: true } },
+    })
+
+    // 即使未配 AMAP_KEY，地点关键词搜索框也始终可用
+    expect(wrapper.find('[data-testid="poi-search-input"]').exists()).toBe(true)
+
+    const wechatImg = new File([new Uint8Array(64)], '微信图片.jpg', { type: 'image/jpeg' })
+    const input = wrapper.get<HTMLInputElement>('[data-testid="media-file-input"]')
+    Object.defineProperty(input.element, 'files', { value: [wechatImg], configurable: true })
+    await input.trigger('change')
+    await flushPromises()
+    expect(wrapper.text()).toContain('未包含 EXIF')
+
+    // 展开迷你地图点选后自动反查并回填中文地点
+    await wrapper.get('.coords-actions .link-btn').trigger('click')
+    wrapper.findComponent(MomentRouteMapStub).vm.$emit('pick-coords', { latitude: 30.259, longitude: 120.148 })
+    await flushPromises()
+    expect(apiMocks.reverseGeocode).toHaveBeenCalledWith(30.259, 120.148)
+    expect(wrapper.get<HTMLInputElement>('[data-testid="location-name-input"]').element.value).toBe('白堤')
   })
 })

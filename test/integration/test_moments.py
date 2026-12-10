@@ -313,3 +313,29 @@ class TestMomentsApi:
             json={"username": "blocked_user", "password": PW_A},
         )
         assert reg_resp.status_code == 403
+
+
+    def test_reverse_geocode_endpoint_returns_place_info(self, client, auth_headers, monkeypatch):
+        from app.utils import geocoding
+
+        monkeypatch.setattr(
+            geocoding,
+            "reverse_geocode",
+            AsyncMock(
+                return_value=geocoding.GeocodeResult(
+                    location_name="白堤",
+                    address="白堤, 北山街道, 杭州市, 浙江省",
+                    city="杭州市",
+                    province="浙江省",
+                )
+            ),
+        )
+        resp = client.get(
+            "/api/moments/reverse-geocode",
+            params={"lat": 30.259, "lng": 120.148},
+            headers=auth_headers,
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["location_name"] == "白堤"
+        assert body["city"] == "杭州市"

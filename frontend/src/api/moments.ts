@@ -46,6 +46,13 @@ export function inspectExif(file: File) {
   })
 }
 
+export function reverseGeocode(lat: number, lng: number) {
+  return request.get<{ location_name: string; address: string; city: string; province: string } | null>(
+    '/moments/reverse-geocode',
+    { params: { lat, lng } },
+  )
+}
+
 export function createMoment(payload: MomentCreatePayload) {
   return request.post<Moment>('/moments', payload)
 }

@@ -198,6 +198,7 @@ export interface AmapPoi {
   location: { lng: number; lat: number }
   cityname: string
   pname: string
+  coord_system?: 'gcj02' | 'wgs84'
 }
 
 export interface PhotoMapMarker {

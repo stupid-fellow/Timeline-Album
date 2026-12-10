@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Query, HTTPException
 
 from app.core.security import get_current_user_id
 from app.core.config import settings
+from app.utils import geocoding
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +37,10 @@ async def search_poi(
     page_size: int = Query(10, ge=1, le=25),
     user_id: int = Depends(get_current_user_id),
 ):
-    """代理高德 POI 搜索，避免前端被广告拦截器屏蔽。"""
+    """代理高德 POI 搜索；未配置 AMAP_KEY 时自动降级到免 Key 的 OSM 中文地点搜索。"""
     if not settings.AMAP_KEY:
+        if settings.ENABLE_OSM_GEOCODE:
+            return await geocoding.search_places_osm(keywords, city=city, limit=page_size)
         logger.error("AMAP_KEY 未配置，无法进行 POI 搜索")
         raise HTTPException(status_code=500, detail="AMAP_KEY 未配置")
     url = "https://restapi.amap.com/v3/place/text"
@@ -92,5 +95,6 @@ async def search_poi(
             "location": {"lng": lng, "lat": lat},
             "cityname": poi.get("cityname", ""),
             "pname": poi.get("pname", ""),
+            "coord_system": "gcj02",
         })
     return results

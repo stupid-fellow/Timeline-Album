@@ -54,7 +54,7 @@ if (-not (Test-Path (Join-Path $RepoRoot "frontend\node_modules"))) {
 
 Write-Host "[4/4] 启动后端 http://127.0.0.1:8000 与前端 http://127.0.0.1:5173 ..."
 $backendProc = Start-Process -FilePath $VenvPython `
-    -ArgumentList "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000" `
+    -ArgumentList "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "8000", "--reload" `
     -WorkingDirectory (Join-Path $RepoRoot "backend") `
     -PassThru
 

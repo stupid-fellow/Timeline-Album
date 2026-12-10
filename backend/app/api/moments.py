@@ -77,6 +77,24 @@ def _run_reverse_geocode_sync(lat: float, lng: float):
         return None
 
 
+@router.get("/reverse-geocode", response_model=GeocodeInfo | None)
+async def reverse_geocode_point(
+    lat: float = Query(..., ge=-90.0, le=90.0),
+    lng: float = Query(..., ge=-180.0, le=180.0),
+    _user_id: int = Depends(get_current_user_id),
+):
+    """根据标准 WGS-84 坐标反查中文地点名称与地址（供地图点选自动填充）。"""
+    geo = await geocoding.reverse_geocode(lat, lng)
+    if geo is None:
+        return None
+    return GeocodeInfo(
+        location_name=geo.location_name,
+        address=geo.address,
+        city=geo.city,
+        province=geo.province,
+    )
+
+
 @router.post("/inspect-exif", response_model=ExifInspectResponse)
 async def inspect_exif(
     file: UploadFile = File(...),

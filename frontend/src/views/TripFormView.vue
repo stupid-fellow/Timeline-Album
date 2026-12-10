@@ -3,6 +3,7 @@ import { ref, onMounted, onBeforeUnmount, computed, nextTick, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { createTrip, getTrip, updateTrip } from '../api/trips'
 import { uploadPhoto, getPhotos } from '../api/photos'
+import { searchPoi as searchPoiBackend } from '../api/amap'
 import type { Location, Photo, AmapPoi } from '../types'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import AMapLoader from '@amap/amap-jsapi-loader'
@@ -172,6 +173,7 @@ const poiResults = ref<AmapPoi[]>([])
 let AMapInstance: any = null
 let placeSearchInstance: any = null
 let geocoderInstance: any = null
+let useBackendPoiFallback = false
 
 const municipalityNames = new Map([
   ['北京', '北京'],
@@ -219,10 +221,11 @@ async function initMapSdk() {
     const config = await getConfig()
     ;(window as any)._AMapSecurityConfig = { securityJsCode: config.amap_security_code }
     if (!config.amap_key) {
-      // 配置缺失刷新解决不了，给出可行动的指引（评审 M-20，与地图页一致）
-      ElMessage.error('未配置高德地图 AMAP_KEY，请在服务端 .env 中配置后重启')
+      // 未配置高德 Key 时静默切到后端免 Key OSM 地点搜索，不弹出错误横幅
+      useBackendPoiFallback = true
       return
     }
+    useBackendPoiFallback = false
     AMapInstance = await AMapLoader.load({
       key: config.amap_key,
       version: '2.0',
@@ -301,9 +304,27 @@ function resolveCityForPois(pois: any[]): Promise<AmapPoi[]> {
 // 防止慢的旧结果覆盖新关键字的搜索结果
 let poiSearchSeq = 0
 
-function searchPoi() {
-  if (!poiSearch.value.trim()) return
+async function searchPoi() {
+  const keyword = poiSearch.value.trim()
+  if (!keyword) return
   if (!placeSearchInstance) {
+    if (useBackendPoiFallback) {
+      const seq = ++poiSearchSeq
+      try {
+        const { data } = await searchPoiBackend(keyword)
+        if (seq !== poiSearchSeq) return
+        poiResults.value = data
+        if (data.length === 0) {
+          ElMessage.warning(`未找到与「${keyword}」相关的地点，换个关键词试试`)
+        }
+      } catch {
+        if (seq === poiSearchSeq) {
+          poiResults.value = []
+          ElMessage.error('地点搜索失败，请检查网络连接后重试')
+        }
+      }
+      return
+    }
     ElMessage.error('地图 SDK 未加载，请刷新页面重试')
     return
   }

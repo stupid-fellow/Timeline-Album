@@ -6,6 +6,7 @@ import {
   createMoment,
   deleteMomentMedia,
   inspectExif,
+  reverseGeocode,
   updateMoment,
   uploadMomentMedia,
 } from '../api/moments'
@@ -220,6 +221,8 @@ async function handleSelectedFiles(fileList: FileList | File[]) {
       }
       if (filled.length > 0) {
         exifHint.value = `已从照片 EXIF 自动识别：${filled.join('、')}（可随时手动修改）`
+      } else {
+        exifHint.value = '所选照片未包含 EXIF 拍摄时间或 GPS 定位（微信/社交软件转发图通常会被抹除），可在下方搜地点或在地图上点选。'
       }
     } catch {
       // EXIF 识别失败不阻断上传
@@ -296,21 +299,35 @@ async function runPoiSearch() {
 
 function pickPoi(poi: AmapPoi) {
   userTouchedLocation.value = true
-  const wgs = gcj02ToWgs84(poi.location.lat, poi.location.lng)
+  const coords =
+    poi.coord_system === 'wgs84' || !props.amapConfigured
+      ? { latitude: Number(poi.location.lat.toFixed(6)), longitude: Number(poi.location.lng.toFixed(6)) }
+      : gcj02ToWgs84(poi.location.lat, poi.location.lng)
   locationName.value = poi.name
   address.value = poi.address || poi.name
   city.value = poi.cityname || ''
   province.value = poi.pname || ''
-  latitude.value = wgs.latitude
-  longitude.value = wgs.longitude
+  latitude.value = coords.latitude
+  longitude.value = coords.longitude
   poiResults.value = []
   poiKeyword.value = ''
 }
 
-function onMapPick(coords: { latitude: number; longitude: number }) {
+async function onMapPick(coords: { latitude: number; longitude: number }) {
   userTouchedLocation.value = true
   latitude.value = coords.latitude
   longitude.value = coords.longitude
+  try {
+    const { data } = await reverseGeocode(coords.latitude, coords.longitude)
+    if (data && latitude.value === coords.latitude && longitude.value === coords.longitude) {
+      locationName.value = data.location_name
+      address.value = data.address
+      city.value = data.city
+      province.value = data.province
+    }
+  } catch {
+    // 反查失败时保留已点选的坐标，允许手填地点名
+  }
 }
 
 function clearCoords() {
@@ -560,12 +577,13 @@ async function handleSubmit() {
           </div>
         </div>
 
-        <div v-if="amapConfigured" class="poi-search-row">
+        <div class="poi-search-row">
           <input
             v-model="poiKeyword"
+            data-testid="poi-search-input"
             type="text"
             class="field-input"
-            placeholder="搜索高德地点关键词自动获取坐标与地址..."
+            :placeholder="amapConfigured ? '搜索高德地点关键词自动获取坐标与地址...' : '搜索地点关键词自动获取坐标与中文地址（如：杭州西湖、故宫）...'"
             @keydown.enter.prevent="runPoiSearch"
           />
           <button type="button" class="poi-btn" :disabled="poiLoading" @click="runPoiSearch">

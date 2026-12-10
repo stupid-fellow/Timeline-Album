@@ -78,3 +78,34 @@ class TestAmapPoiSearch:
             assert resp.json()["detail"] == "地图服务返回无效数据"
         finally:
             amap_module._http_client = None
+
+
+    def test_search_poi_falls_back_to_osm_without_amap_key(self, client, auth_headers, monkeypatch):
+        from app.core.config import settings
+        from app.utils import geocoding
+
+        monkeypatch.setattr(settings, "AMAP_KEY", "")
+        monkeypatch.setattr(settings, "ENABLE_OSM_GEOCODE", True)
+        monkeypatch.setattr(
+            geocoding,
+            "search_places_osm",
+            AsyncMock(
+                return_value=[
+                    {
+                        "name": "西湖",
+                        "address": "西湖, 西湖区, 杭州市, 浙江省, 中国",
+                        "location": {"lng": 120.143132, "lat": 30.245984},
+                        "cityname": "杭州市",
+                        "pname": "浙江省",
+                        "coord_system": "wgs84",
+                    }
+                ]
+            ),
+        )
+
+        resp = client.get("/api/amap/poi/search", params={"keywords": "西湖"}, headers=auth_headers)
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert len(data) == 1
+        assert data[0]["name"] == "西湖"
+        assert data[0]["coord_system"] == "wgs84"

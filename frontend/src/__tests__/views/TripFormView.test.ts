@@ -32,6 +32,11 @@ vi.mock('../../api/photos', () => ({
   getPhotos: vi.fn(),
 }))
 
+const mockBackendSearchPoi = vi.hoisted(() => vi.fn())
+vi.mock('../../api/amap', () => ({
+  searchPoi: mockBackendSearchPoi,
+}))
+
 vi.mock('../../api/config', () => ({
   getConfig: vi.fn().mockResolvedValue({
     amap_key: 'test-key',
@@ -280,13 +285,21 @@ describe('TripFormView', () => {
     expect(getTrip).toHaveBeenCalledOnce()
   })
 
-  it('explains a missing AMAP_KEY instead of telling the user to refresh (M-20)', async () => {
+  it('falls back to backend keyless POI search without error toast when AMAP_KEY is empty', async () => {
     vi.mocked(getConfig).mockResolvedValueOnce({ amap_key: '', amap_security_code: '' } as any)
     vi.mocked(getTrip).mockResolvedValue({ data: mockTripData } as any)
-    mountView()
+    mockBackendSearchPoi.mockResolvedValueOnce({
+      data: [{ name: '西湖', address: '杭州市西湖区', location: { lng: 120.143, lat: 30.246 }, cityname: '杭州市', pname: '浙江省' }],
+    })
+    const wrapper = mountView()
     await flushPromises()
 
-    expect(ElMessage.error).toHaveBeenCalledWith('未配置高德地图 AMAP_KEY，请在服务端 .env 中配置后重启')
+    expect(ElMessage.error).not.toHaveBeenCalled()
+    ;(wrapper.vm as any).poiSearch = '西湖'
+    await (wrapper.vm as any).searchPoi()
+    await flushPromises()
+    expect(mockBackendSearchPoi).toHaveBeenCalledWith('西湖')
+    expect((wrapper.vm as any).poiResults[0].name).toBe('西湖')
   })
 
   it('uses the backend AMap security code when loading the SDK', async () => {
