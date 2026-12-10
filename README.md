@@ -1,17 +1,40 @@
 # 时光相册（Timeline Album）
 
-基于 [baoxinwen/footprint](https://github.com/baoxinwen/footprint)（MIT）二次定制的**个人日常时光主轴相册**：以**时间为主轴**，在每个时间点把**时间、地点、照片与视频（最高 2GB 单文件）**串联在同一条线上，并配备可折叠的时空轨迹连线地图。
+基于 [baoxinwen/footprint](https://github.com/baoxinwen/footprint)（MIT）二次定制的**自托管个人时光主轴相册**：以**时间为主轴**，在每个时间点将**时间、地点、照片与视频**串联在同一根线上，联动全球时空轨迹地图，并内置智能批量按日/地归组导入、WebDAV 自动增量同步与初次安装一次性账户初始化。
 
-## 核心能力
+---
 
-- **时光主轴首页（`/`）**：按年月分组的竖向连续时间主轴，每个节点展示时间标牌、地点胶囊、自适应照片/视频网格与可选备注；支持按关键词、年份、仅照片/仅视频快速筛选。
-- **时空轨迹连线与双向联动**：右侧分屏（移动端顶栏可展开）使用 **Leaflet** 按时间顺序把所有带坐标节点连成一条轨迹线，点击主轴地点飞跃地图定位，点击地图标点滚动高亮主轴节点，支持一键**沿线回放**。
-- **一步式上传（图片 + 2GB 轻量视频）**：
-  - 照片（JPG/PNG/GIF/WebP，单文件默认 ≤ 20MB）选入即自动解析 EXIF 拍摄时间与 GPS 坐标并反查中文地址；
-  - 视频（MP4/MOV/WebM/M4V，**单文件上限 2GB**）采用 1MB 分块流式落盘（不撑爆内存或容器 64MB `/tmp`），自动调用 `ffmpeg/ffprobe` 抽取封面缩略图与内嵌时间/定位（本机无 `ffmpeg` 时平滑降级），通过短时效签名令牌走 **HTTP `206` Range** 流式播放；
-  - 无 GPS 或无第三方 Key 时可手填地点、点选历史常用地点或直接在迷你地图落点；部分文件上传失败可断点重试而不重复创建节点。
-- **免 Key 开箱可用 + 可选高德增强**：留空 `AMAP_KEY` 即可完整使用 Leaflet 地图与 OSM 逆地理编码；填入 `AMAP_KEY` 自动增强高德中文地址解析与 POI 关键词搜索（内置 WGS-84 ↔ GCJ-02 纠偏）。
-- **私有安全**：支持 `ALLOW_REGISTRATION=false` 在注册完个人账号后关闭公开注册；保留原底座 JWT 登录、单数据根隔离、只读容器加固、PWA 与旧旅行/统计/分享功能。
+## 核心特性
+
+### 1. 统一时光主轴（`/`）与旅行双向串联
+- 按年月分组的竖向连续时间主轴，每个节点展示时间标牌、地点胶囊、照片/视频网格与随笔备注；支持按关键词（含旅行名）、年份、仅照片 / 仅视频筛选。
+- **旅行自动同步到时间轴**：在「旅行」板块创建的行程地点与上传的照片/视频会自动按时间合并进入统一时光主轴（显示可点击的 `旅行 · 标题` 徽章）并接入同一条轨迹连线。
+
+### 2. 全球时空轨迹地图（国内 + 海外无缝覆盖）
+- 右侧分屏（移动端可收起/展开）及「地图」页均采用免 Key 的 **Leaflet** 轨迹地图，按时间顺序把所有带坐标节点连成轨迹线，支持双向点击联动与一键**沿线回放**。
+- 内置 4 组免费底图一键切换：
+  - **全球**（默认，ArcGIS World Street Map，WGS-84，国内与海外旅行均可正常显示）；
+  - **OSM**（OpenStreetMap，全球本地语言标注）；
+  - **卫星**（ArcGIS World Imagery，全球高清卫星影像）；
+  - **国内**（高德中文精细街道，自动执行 WGS-84 ↔ GCJ-02 坐标转换，国内与海外点均无偏移）。
+- 留空 `AMAP_KEY` 即可免 Key 开箱使用（内置 OSM Nominatim 全球逆地理编码与地点关键词搜索）；填入 `AMAP_KEY` 可进一步增强国内中文 POI 搜索。
+
+### 3. 智能批量导入 & 无大小限制流式上传
+- **批量智能导入**：一次拖入或多选几十张照片/视频，浏览器本地只读文件头秒级解析 EXIF 拍摄时间与 GPS（支持标准 JPEG、现代手机 HDR/人像 MPO 多图容器、WebP、PNG），不重复上传原图；服务端按 **「同一天 + 邻近距离」**（可切 `1 km / 3 km / 20 km` 半径）自动聚类并按簇去重解析地名，同时自动检测并提示合并到已有同日同地节点。
+- **无信息照片自动挑出并提醒**：遇到缺少 EXIF 时间或 GPS 定位的照片（如微信/社交软件转发图），绝不误混入正常分组，而是弹窗提醒并在顶部高亮置顶列出文件名，支持快捷补填时间/搜索地点、单张或整组一键移入其他分组，或直接移除跳过。
+- **旅行页拖拽上传**：旅行详情页各地点上传区支持直接从本地拖入多张图片与视频，与地点拖拽排序互不冲突。
+- **无单文件大小限制**：图片（JPG/JPEG/MPO/PNG/GIF/WebP）与视频（MP4/MOV/WebM/M4V）默认取消单文件大小上限（可通过环境变量显式限制）；视频采用 1MB 分块流式落盘（不爆内存、不写爆容器 64MB `/tmp`），并通过短时效 HMAC 签名令牌走 **HTTP `206` Range** 流式播放；支持可选 `ffmpeg/ffprobe` 自动提取视频封面与内嵌元数据。
+
+### 4. WebDAV 自动同步与一键恢复
+- 在「设置 → WebDAV 同步」中配置任意标准 WebDAV 服务（支持**坚果云、Alist / OpenList、Nextcloud、群晖 NAS** 等）。
+- **同步全部数据与媒体**：远端维护清晰可读的 `data/album_snapshot.json`（全部时光记录、旅行、地点、坐标、备注与媒体索引）、`data/sync_manifest.json`（增量清单）与 `media/`（原图、缩略图与视频流式分块上传，未变更文件自动增量跳过）。
+- **双触发自动同步**：支持**数据/照片变更后 10 秒防抖自动增量同步** + **后台定时轮询同步**（15 分钟 ~ 24 小时可选），以及一键**测试连接**、**立即同步**和换机后的**一键幂等恢复**。
+- WebDAV 密码在 SQLite 中采用基于 `JWT_SECRET` 派生的 Encrypt-then-MAC（SHA-256 CTR + HMAC-SHA256）加密存储，接口永不回传明文密码；默认关闭远端镜像删除以防误删。
+
+### 5. 私人安全：取消公开注册 + 初次安装账户设置页
+- **彻底关闭公开注册**：前端登录页无注册入口，后端 `ALLOW_REGISTRATION` 默认 `false`（直接请求 `/api/auth/register` 返回 `403`）。
+- **初次安装一次性初始化**：首次部署到新 VPS 或空库启动时，打开页面自动进入 `/setup` **「初次安装引导 · 设置管理员账户」** 页面，完成用户名与密码设置后自动登录并永久锁定初始化接口。
+- 保留原底座只读容器加固、单数据根隔离、防缓存串图版本戳与 PWA 离线浏览能力。
 
 ---
 
@@ -27,17 +50,17 @@ python3 -c "import secrets; print(secrets.token_urlsafe(36))"
 
 编辑 `.env` 填入 `JWT_SECRET`（其余 `AMAP_KEY` 等均为可选）。
 
-### 2. 本地构建并启动
+### 2. 构建并启动
 
 ```bash
 docker compose up -d --build
 ```
 
 - 前端入口：`http://<VPS_IP>:8001`
-- 后端 API：`http://<VPS_IP>:8002`（生产环境建议仅放行外层 HTTPS 反代，不直接对公网暴露 8002）
-- 首次注册完你的个人账号后，将 `.env` 中 `ALLOW_REGISTRATION=false`，再执行 `docker compose up -d` 即可关闭公网注册入口。
+- 后端 API：`http://<VPS_IP>:8002`（生产环境建议仅通过外层 HTTPS 反代访问前端端口，不对公网暴露 8002）
+- 首次打开网页会自动弹出 **「初次安装 · 设置管理员账户」** 页面，设置好用户名与密码即可开始使用。
 
-### 3. 外层 HTTPS 反代（支持 2GB 视频直传）
+### 3. 外层 HTTPS 反代（支持大视频无上限流式直传）
 
 **Caddy 示例**：
 ```caddyfile
@@ -52,7 +75,7 @@ server {
     listen 443 ssl http2;
     server_name album.example.com;
 
-    client_max_body_size 2100m;
+    client_max_body_size 0;
     proxy_request_buffering off;
     proxy_read_timeout 600s;
     proxy_send_timeout 600s;
@@ -69,13 +92,14 @@ server {
 
 ### 4. 数据备份与迁移
 
-全部数据库（`db/footprint.db`）与上传原图/视频（`uploads/`）均位于 `./data` 单一目录根，备份或迁移至本地机器只需完整复制 `./data` 目录即可。
+- **本地目录备份**：数据库（`db/footprint.db`）与全部媒体文件（`uploads/`）均位于 `./data` 单一目录根，迁移整站只需复制 `./data` 目录。
+- **云端自动同步**：也可直接在「设置 → WebDAV 同步」绑定坚果云 / NAS / Alist，新机器启动后一键点击 **「从 WebDAV 恢复」** 即可还原全部数据与照片视频。
 
 ---
 
-## 部署方式二：本地免 Docker 直接运行（Windows / Linux / macOS）
+## 部署方式二：本地免 Docker 运行（Windows / Linux / macOS）
 
-本机已装 Python 3.12+ 与 Node.js 20+（可选安装 `ffmpeg` 以自动生成视频封面与提取视频元数据）：
+环境要求：Python 3.12+、Node.js 20+（可选安装 `ffmpeg` 以自动生成视频封面与提取视频内嵌拍摄时间/定位）。
 
 - **Windows (PowerShell)**：
   ```powershell
@@ -87,7 +111,22 @@ server {
   ./scripts/run-local.sh
   ```
 
-启动后浏览器访问 `http://127.0.0.1:5173`，首次运行会自动创建 `.venv`、`./data/` 与随机 `JWT_SECRET`。
+启动后浏览器访问 `http://127.0.0.1:5173`，首次运行会自动创建 `.venv`、`./data/` 与随机 `JWT_SECRET`，并弹出初次安装账户设置页面。
+
+---
+
+## 环境变量说明（`.env.example`）
+
+| 变量名 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `JWT_SECRET` | （必填） | 至少 32 字节随机密钥，用于签发 JWT 与加密存储 WebDAV 凭据 |
+| `FOOTPRINT_DATA_DIR` | `./data` | 持久化数据根目录（含 `db/`、`uploads/`、`tmp/`） |
+| `ALLOW_REGISTRATION` | `false` | 公开注册开关，默认关闭；初次安装请直接通过 `/setup` 创建账户 |
+| `MAX_FILE_SIZE` | `0` | 旅行图片单文件上限（字节），`0` 表示不限制 |
+| `MAX_MOMENT_IMAGE_SIZE` | `0` | 时光轴图片单文件上限（字节），`0` 表示不限制 |
+| `MAX_VIDEO_FILE_SIZE` | `0` | 视频单文件上限（字节），`0` 表示不限制（流式落盘） |
+| `AMAP_KEY` / `AMAP_SECURITY_CODE` | 空 | 可选高德地图 Web 服务/JS Key，留空时免 Key 使用全球底图与 OSM 解析 |
+| `ENABLE_OSM_GEOCODE` | `true` | 无高德 Key 时是否启用 OSM Nominatim 全球地址解析与地点搜索 |
 
 ---
 
@@ -97,6 +136,10 @@ server {
 # 后端单元测试 + 集成测试
 .venv/Scripts/python.exe -m pytest test/unit test/integration -q --no-cov
 
-# 前端单元测试 + 生产构建
+# 前端单元测试 + TypeScript 检查与生产构建
 cd frontend && npm run test && npm run build
 ```
+
+## 开源致谢
+
+本项目基于 MIT 协议开源项目 [baoxinwen/footprint](https://github.com/baoxinwen/footprint) 进行二次定制开发，遵守并保留原项目 MIT 许可协议（见 [LICENSE](./LICENSE)）。
