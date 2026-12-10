@@ -54,6 +54,7 @@ class TripRoute(BaseModel):
 class PhotoMapMarker(BaseModel):
     photo_id: int
     thumbnail_url: str
+    preview_url: str | None = None
     original_url: str
     location_name: str
     longitude: float

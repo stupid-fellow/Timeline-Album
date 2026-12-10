@@ -8,6 +8,7 @@ class PhotoResponse(BaseModel):
     location_id: int | None = None
     moment_id: int | None = None
     original_url: str
+    preview_url: str | None = None
     thumbnail_url: str
     file_name: str
     file_size: int

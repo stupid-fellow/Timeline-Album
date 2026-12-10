@@ -20,7 +20,7 @@ from app.models.photo import Photo
 from app.models.user import User
 from app.schemas.photo import PhotoResponse
 from app.utils.exif import extract_photo_exif
-from app.utils.image import validate_image, save_image, delete_image_files
+from app.utils.image import validate_image, save_image, delete_image_files, ensure_preview_image
 from app.utils import video as video_utils
 from app.utils.upload import UploadSizeExceeded, read_upload_limited_sync
 from app.utils.webdav_sync import schedule_debounced_sync
@@ -57,6 +57,7 @@ def photo_to_response(
         location_id=photo.location_id,
         moment_id=photo.moment_id,
         original_url=f"/api/photos/{photo.id}/original{version_qs}",
+        preview_url=f"/api/photos/{photo.id}/preview{version_qs}" if media_type == "image" else None,
         thumbnail_url=f"/api/photos/{photo.id}/thumbnail{version_qs}" if has_thumb else "",
         file_name=photo.file_name,
         file_size=photo.file_size,
@@ -248,6 +249,31 @@ def stream_media(
         raise HTTPException(status_code=404, detail="文件不存在")
 
 
+@router.get("/{photo_id}/preview")
+def get_preview(
+    photo_id: int,
+    user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """返回适合屏幕快速预览的 1920px 渐进式高清图（按需生成并磁盘缓存），不改动原始文件。"""
+    photo = get_owned_photo(db, photo_id, user_id)
+    if not photo:
+        raise HTTPException(status_code=404, detail="照片不存在")
+    media_type = getattr(photo, "media_type", "image") or "image"
+    try:
+        if media_type != "image":
+            target_path = photo.thumbnail_path or photo.original_path
+        else:
+            target_path = ensure_preview_image(photo.original_path)
+        return stored_file_response(
+            settings.UPLOAD_DIR,
+            target_path,
+            cache_control="private, max-age=604800, immutable",
+        )
+    except (StoredFileUnavailable, UnsafeStoredPath):
+        raise HTTPException(status_code=404, detail="文件不存在")
+
+
 @router.get("/{photo_id}/thumbnail")
 def get_thumbnail(
     photo_id: int,
@@ -258,7 +284,11 @@ def get_thumbnail(
     if not photo or not photo.thumbnail_path:
         raise HTTPException(status_code=404, detail="照片不存在")
     try:
-        return stored_file_response(settings.UPLOAD_DIR, photo.thumbnail_path)
+        return stored_file_response(
+            settings.UPLOAD_DIR,
+            photo.thumbnail_path,
+            cache_control="private, max-age=604800, immutable",
+        )
     except (StoredFileUnavailable, UnsafeStoredPath):
         raise HTTPException(status_code=404, detail="文件不存在")
 

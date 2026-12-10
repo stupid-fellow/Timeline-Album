@@ -260,6 +260,7 @@ def get_photo_markers(
         PhotoMapMarker(
             photo_id=p.id,
             thumbnail_url=f"/api/photos/{p.id}/thumbnail",
+            preview_url=f"/api/photos/{p.id}/preview",
             original_url=f"/api/photos/{p.id}/original",
             location_name=p.location.name,
             longitude=p.location.longitude,

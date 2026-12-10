@@ -425,3 +425,56 @@ class TestUploadEdgeCases:
         assert probe.get("on_event_loop") is False, (
             "save_image（PIL 解码/缩放）运行在事件循环线程上，会阻塞全部并发请求"
         )
+
+
+@pytest.mark.integration
+class TestPhotoPreview:
+    """按需 1920px 高清预览图生成、缓存、权限隔离与删除清理。"""
+
+    def test_large_photo_preview_resizes_caches_and_cleans_up_on_delete(
+        self, client, auth_headers, auth_headers_user_b, sample_trip_data, upload_dir, monkeypatch
+    ):
+        from app.utils import image as image_utils
+
+        # 降低测试阈值，便于在毫秒级生成一张 2800x2100 大图并触发按需缩放缓存
+        monkeypatch.setattr(image_utils, "PREVIEW_SKIP_BYTES", 1024)
+
+        resp = client.post("/api/trips", json=sample_trip_data, headers=auth_headers)
+        detail = client.get(f"/api/trips/{resp.json()['id']}", headers=auth_headers).json()
+        loc_id = detail["locations"][0]["id"]
+
+        buf = BytesIO()
+        img = Image.new("RGB", (2800, 2100), color=(45, 90, 61))
+        img.save(buf, "JPEG", quality=98)
+        big_bytes = buf.getvalue()
+
+        upload_resp = client.post(
+            f"/api/photos/upload/{loc_id}",
+            files={"file": ("highres.jpg", big_bytes, "image/jpeg")},
+            headers=auth_headers,
+        )
+        assert upload_resp.status_code == 201
+        data = upload_resp.json()
+        assert data["preview_url"] and "/preview" in data["preview_url"]
+        photo_id = data["id"]
+
+        # 属主访问 /preview 返回 <= 1920px 渐进式 JPEG 与私有长效缓存头
+        p1 = client.get(data["preview_url"], headers=auth_headers)
+        assert p1.status_code == 200
+        assert "private" in p1.headers.get("cache-control", "")
+        assert "max-age=" in p1.headers.get("cache-control", "")
+        preview_img = Image.open(BytesIO(p1.content))
+        assert max(preview_img.width, preview_img.height) <= 1920
+
+        # 缓存文件已生成在 .previews/ 下
+        preview_files = list((upload_dir / ".previews").glob("*_preview.jpg"))
+        assert len(preview_files) == 1
+
+        # 他人不能访问
+        forbidden = client.get(data["preview_url"], headers=auth_headers_user_b)
+        assert forbidden.status_code == 404
+
+        # 删除照片时同步清理 .previews/ 缓存
+        del_resp = client.delete(f"/api/photos/{photo_id}", headers=auth_headers)
+        assert del_resp.status_code == 200
+        assert list((upload_dir / ".previews").glob("*_preview.jpg")) == []

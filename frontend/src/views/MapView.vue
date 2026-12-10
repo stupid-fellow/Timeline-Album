@@ -79,6 +79,7 @@ const photoMarkers = ref<PhotoMapMarker[]>([])
 interface ViewerPhoto {
   id: number
   original_url: string
+  preview_url?: string | null
   thumbnail_url: string
   file_name: string
 }
@@ -533,6 +534,7 @@ async function renderPhotoMarkers() {
       viewerPhotos.value = photoMarkers.value.map((p) => ({
         id: p.photo_id,
         original_url: p.original_url,
+        preview_url: p.preview_url,
         thumbnail_url: p.thumbnail_url,
         file_name: p.location_name,
       }))

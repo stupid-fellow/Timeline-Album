@@ -203,15 +203,22 @@ def open_stored_file(root: Path, stored_path: str) -> OpenedStoredFile:
     return OpenedStoredFile(stream=stream, size=file_stat.st_size, media_type=media_type)
 
 
-def stored_file_response(root: Path, stored_path: str) -> StreamingResponse:
+def stored_file_response(
+    root: Path,
+    stored_path: str,
+    cache_control: str | None = None,
+) -> StreamingResponse:
     opened = open_stored_file(root, stored_path)
+    headers = {
+        "Content-Length": str(opened.size),
+        "X-Content-Type-Options": "nosniff",
+    }
+    if cache_control:
+        headers["Cache-Control"] = cache_control
     return StreamingResponse(
         opened.iter_chunks(),
         media_type=opened.media_type,
-        headers={
-            "Content-Length": str(opened.size),
-            "X-Content-Type-Options": "nosniff",
-        },
+        headers=headers,
     )
 
 

@@ -50,6 +50,7 @@ export interface Photo {
   location_id: number | null
   moment_id?: number | null
   original_url: string
+  preview_url?: string | null
   thumbnail_url: string
   file_name: string
   file_size: number
@@ -240,6 +241,7 @@ export interface AmapPoi {
 export interface PhotoMapMarker {
   photo_id: number
   thumbnail_url: string
+  preview_url?: string | null
   original_url: string
   location_name: string
   longitude: number

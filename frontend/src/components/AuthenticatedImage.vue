@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, toRef } from 'vue'
+import { computed, toRef, watch } from 'vue'
 import { useAuthenticatedImage } from '../composables/useAuthenticatedImage'
 
 defineOptions({ inheritAttrs: false })
@@ -9,11 +9,21 @@ const props = defineProps<{
   alt: string
 }>()
 
+const emit = defineEmits<{
+  stateChange: [state: 'loading' | 'ready' | 'error']
+}>()
+
 const { resolvedSrc, loading, pendingViewport, error, markRenderError, setTarget } = useAuthenticatedImage(toRef(props, 'src'))
 const accessibleAlt = computed(() => error.value ? `${props.alt}（加载失败）` : props.alt)
 // pending：图片在视口外等待懒加载——视觉与 loading 同为占位底色，
 // 但语义上区分"排队中"与"请求中"
-const busyState = computed(() => error.value ? 'error' : (loading.value || pendingViewport.value) ? 'loading' : 'ready')
+const busyState = computed<'loading' | 'ready' | 'error'>(() =>
+  error.value ? 'error' : (loading.value || pendingViewport.value) ? 'loading' : 'ready',
+)
+
+watch(busyState, (state) => {
+  emit('stateChange', state)
+}, { immediate: true })
 </script>
 
 <template>

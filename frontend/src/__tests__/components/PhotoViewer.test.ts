@@ -359,5 +359,78 @@ describe('PhotoViewer', () => {
     expect(videoEl.attributes('controls')).toBeDefined()
     expect(adapter).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('sunset.mp4')
+    expect(wrapper.get('[data-testid="viewer-download-btn"]').text()).toContain('下载原视频')
+  })
+
+  it('loads fast preview_url by default, switches to original on demand, and downloads lossless original', async () => {
+    localStorage.setItem('token', 'preview-token')
+    const requestedUrls: string[] = []
+    const adapter = vi.fn(async (config: any) => {
+      requestedUrls.push(config.url)
+      return {
+        data: new Blob(['img-bytes'], { type: 'image/jpeg' }),
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      }
+    })
+    request.defaults.adapter = adapter
+    vi.mocked(URL.createObjectURL)
+      .mockReturnValueOnce('blob:preview-1')
+      .mockReturnValueOnce('blob:original-1')
+      .mockReturnValueOnce('blob:download-1')
+
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    try {
+      const photosWithPreview = [
+        {
+          id: 1,
+          original_url: '/api/photos/1/original?v=abc',
+          preview_url: '/api/photos/1/preview?v=abc',
+          thumbnail_url: '/api/photos/1/thumbnail?v=abc',
+          file_name: 'IMG20251213.jpg',
+          file_size: 12 * 1024 * 1024,
+        },
+        {
+          id: 2,
+          original_url: '/api/photos/2/original?v=def',
+          preview_url: '/api/photos/2/preview?v=def',
+          thumbnail_url: '/api/photos/2/thumbnail?v=def',
+          file_name: 'IMG20251214.jpg',
+          file_size: 8 * 1024 * 1024,
+        },
+      ]
+
+      const wrapper = mount(PhotoViewer, {
+        props: { photos: photosWithPreview, index: 0, visible: true },
+        global: { stubs: globalStubs },
+      })
+
+      await vi.waitFor(() => expect(wrapper.get('.viewer-content img').attributes('src')).toBe('blob:preview-1'))
+      expect(requestedUrls).toContain('/photos/1/preview?v=abc')
+      // 相邻第 2 张的 preview_url 已被静默预加载
+      expect(requestedUrls).toContain('/photos/2/preview?v=def')
+      expect(requestedUrls).not.toContain('/photos/1/original?v=abc')
+
+      const origBtn = wrapper.get('[data-testid="viewer-original-btn"]')
+      expect(origBtn.text()).toContain('查看原图')
+      expect(origBtn.text()).toContain('12.0 MB')
+
+      // 点击查看原图后切换到 original_url
+      await origBtn.trigger('click')
+      await vi.waitFor(() => expect(wrapper.get('.viewer-content img').attributes('src')).toBe('blob:original-1'))
+      expect(requestedUrls).toContain('/photos/1/original?v=abc')
+      expect(wrapper.text()).toContain('已显示原图')
+
+      // 点击下载原图
+      const dlBtn = wrapper.get('[data-testid="viewer-download-btn"]')
+      expect(dlBtn.text()).toContain('下载原图')
+      await dlBtn.trigger('click')
+      await flushPromises()
+      expect(clickSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      clickSpy.mockRestore()
+    }
   })
 })

@@ -1,14 +1,21 @@
+import os
+from pathlib import Path, PurePosixPath
 import uuid
 import logging
 
 from PIL import Image, ImageOps
 
 from app.core.config import settings
-from app.utils.storage import StoredFileUnavailable, UnsafeStoredPath, delete_stored_file
+from app.utils.storage import StoredFileUnavailable, UnsafeStoredPath, delete_stored_file, validate_stored_path
 
 Image.MAX_IMAGE_PIXELS = settings.MAX_IMAGE_PIXELS
 
 logger = logging.getLogger(__name__)
+
+PREVIEW_MAX_EDGE = 1920
+PREVIEW_QUALITY = 86
+PREVIEW_SKIP_BYTES = 500 * 1024  # <= 500KB 原图本身已经足够轻快，直接返回原图免转码
+PREVIEW_CACHE_DIR = ".previews"
 
 # 扩展名 → Pillow 实际格式集合：内容与扩展名不符时拒绝（评审 M-11），
 # 现代手机 HDR/人像 .jpg/.jpeg 常带多图容器被 Pillow 识别为 MPO，本质仍是标准 JPEG
@@ -113,9 +120,75 @@ def _cleanup_partial_upload(original_path, thumbnail_path) -> None:
             logger.warning(f"清理上传失败文件出错: {stale_path}, 错误: {cleanup_error}")
 
 
+def get_preview_rel_path(original_path: str) -> str:
+    safe_orig = validate_stored_path(original_path)
+    stem = PurePosixPath(safe_orig).stem
+    return f"{PREVIEW_CACHE_DIR}/{stem}_preview.jpg"
+
+
+def ensure_preview_image(original_path: str) -> str:
+    """按需生成并磁盘缓存适合屏幕查看的 1920px 渐进式高清预览图，避免浏览器直拉 10~25MB 手机原图卡顿。
+    若原图本身体积较小、为动图 GIF 或解码异常，则直接回退原图路径。"""
+    safe_orig = validate_stored_path(original_path)
+    upload_root = settings.UPLOAD_DIR.resolve()
+    orig_file = (upload_root / safe_orig).resolve()
+    if not orig_file.is_relative_to(upload_root) or not orig_file.is_file():
+        raise StoredFileUnavailable("原图文件不存在")
+
+    ext = orig_file.suffix.lower().lstrip(".")
+    orig_size = orig_file.stat().st_size
+    if ext == "gif" or orig_size <= PREVIEW_SKIP_BYTES:
+        return safe_orig
+
+    preview_rel = get_preview_rel_path(safe_orig)
+    preview_file = (upload_root / preview_rel).resolve()
+    if not preview_file.is_relative_to(upload_root):
+        return safe_orig
+    if preview_file.is_file():
+        return preview_rel
+
+    preview_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp_file = preview_file.with_suffix(f".{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        with Image.open(orig_file) as img:
+            if hasattr(img, "n_frames") and img.n_frames > 1:
+                img.seek(0)
+            img = ImageOps.exif_transpose(img)
+            # 尺寸已经 <= 1920 且体积不大时直接用原图
+            if max(img.width, img.height) <= PREVIEW_MAX_EDGE and orig_size <= 1200 * 1024:
+                return safe_orig
+            img = img.convert("RGB")
+            img.thumbnail((PREVIEW_MAX_EDGE, PREVIEW_MAX_EDGE), Image.LANCZOS)
+            img.save(
+                tmp_file,
+                "JPEG",
+                quality=PREVIEW_QUALITY,
+                optimize=True,
+                progressive=True,
+            )
+        os.replace(tmp_file, preview_file)
+        return preview_rel
+    except Exception as exc:
+        logger.warning("生成高清预览图失败，回退原图 (%s): %s", safe_orig, exc)
+        if tmp_file.exists():
+            try:
+                tmp_file.unlink()
+            except OSError:
+                pass
+        return safe_orig
+
+
 def delete_image_files(original_path: str, thumbnail_path: str):
     upload_dir = settings.UPLOAD_DIR
-    for stored_path in [original_path, thumbnail_path]:
+    paths_to_delete = [original_path, thumbnail_path]
+    if original_path:
+        try:
+            preview_rel = get_preview_rel_path(original_path)
+            if (upload_dir / preview_rel).exists():
+                paths_to_delete.append(preview_rel)
+        except Exception:
+            pass
+    for stored_path in paths_to_delete:
         if not stored_path:
             continue
         try:
