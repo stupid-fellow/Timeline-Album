@@ -302,7 +302,7 @@ def test_nginx_replaces_forwarded_for_and_hides_share_tokens_from_access_log():
     )
 
     assert "$proxy_add_x_forwarded_for" not in nginx
-    assert nginx.count("proxy_set_header X-Forwarded-For $remote_addr;") == 2
+    assert nginx.count("proxy_set_header X-Forwarded-For $remote_addr;") == 3
     # 外层 HTTPS 反代场景（README 推荐部署方式）：仅信任 Docker 网段来源的
     # X-Forwarded-For 还原真实客户端 IP，公网直连不受影响（评审 I7）
     assert "set_real_ip_from 172.16.0.0/12;" in nginx
@@ -322,7 +322,7 @@ def test_nginx_replaces_forwarded_for_and_hides_share_tokens_from_access_log():
     assert "access_log off;" in share_page_body
     # 正则顺序：/share/ 必须出现在静态资源缓存块之前才能首配命中
     assert nginx.index("location ~ ^/share/") < nginx.index("location ~*")
-    assert nginx.count("access_log off;") == 2
+    assert nginx.count("access_log off;") == 3
     # 回归（评审 I-22）：落地页本身的 access_log off 挡不住 Referer——
     # 浏览器随后请求 /assets/*、favicon 时会带着含 token 的 Referer 落进
     # 默认日志。分享页文档必须声明 no-referrer；该块自带 add_header 后
@@ -416,3 +416,43 @@ def test_frontends_use_same_origin_api_proxies_without_production_cors():
     assert "location /api/" in nginx_config
     assert "proxy_pass http://backend:8000" in nginx_config
     assert "'/api'" in vite_config
+
+
+@pytest.mark.unit
+def test_compose_builds_locally_and_routes_large_upload_tmpdir_to_data_volume():
+    compose = yaml.safe_load(
+        (REPOSITORY_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    )
+    assert compose["services"]["frontend"]["build"] == "./frontend"
+    assert compose["services"]["backend"]["build"] == "./backend"
+    backend_env = compose["services"]["backend"]["environment"]
+    assert "TMPDIR=/app/footprint-data/tmp" in backend_env
+    assert any(item.startswith("ALLOW_REGISTRATION=") for item in backend_env)
+    assert any(item.startswith("MAX_VIDEO_FILE_SIZE=") for item in backend_env)
+
+
+@pytest.mark.unit
+def test_nginx_supports_2gb_streaming_upload_stream_token_hiding_and_leaflet_csp():
+    nginx = (REPOSITORY_ROOT / "frontend" / "nginx.conf").read_text(encoding="utf-8")
+
+    assert "client_max_body_size 2100m;" in nginx
+    assert "proxy_request_buffering off;" in nginx
+    assert "proxy_read_timeout 600s;" in nginx
+    assert "location ~ ^/api/photos/\\d+/stream$ {" in nginx
+    stream_body = nginx.split("location ~ ^/api/photos/\\d+/stream$ {", 1)[1].split("\n    }", 1)[0]
+    assert "access_log off;" in stream_body
+    assert "proxy_buffering off;" in stream_body
+    assert "media-src 'self' blob:" in nginx
+    assert "https://*.basemaps.cartocdn.com" in nginx
+
+
+@pytest.mark.unit
+def test_backend_dockerfile_installs_ffmpeg_and_env_example_documents_video_and_registration():
+    dockerfile = (REPOSITORY_ROOT / "backend" / "Dockerfile").read_text(encoding="utf-8")
+    assert "ffmpeg" in dockerfile
+
+    env_example = (REPOSITORY_ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "ALLOW_REGISTRATION=" in env_example
+    assert "MAX_VIDEO_FILE_SIZE=" in env_example
+    assert (REPOSITORY_ROOT / "scripts" / "dev-local.ps1").is_file()
+    assert (REPOSITORY_ROOT / "scripts" / "run-local.sh").is_file()

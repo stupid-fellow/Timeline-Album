@@ -1,6 +1,6 @@
 services:
   frontend:
-    image: ghcr.io/baoxinwen/footprint/frontend:main
+    build: ./frontend
     ports:
       - "8001:8080"
     depends_on:
@@ -16,15 +16,19 @@ services:
       - no-new-privileges:true
 
   backend:
-    image: ghcr.io/baoxinwen/footprint/backend:main
+    build: ./backend
     ports:
       - "8002:8000"
     volumes:
       - ${FOOTPRINT_DATA_DIR:-./data}:/app/footprint-data
     environment:
       - JWT_SECRET=${JWT_SECRET}
-      - AMAP_KEY=${AMAP_KEY}
+      - AMAP_KEY=${AMAP_KEY:-}
       - AMAP_SECURITY_CODE=${AMAP_SECURITY_CODE:-}
+      - ALLOW_REGISTRATION=${ALLOW_REGISTRATION:-true}
+      - ENABLE_OSM_GEOCODE=${ENABLE_OSM_GEOCODE:-true}
+      - MAX_VIDEO_FILE_SIZE=${MAX_VIDEO_FILE_SIZE:-2147483648}
+      - TMPDIR=/app/footprint-data/tmp
       - DATABASE_URL=sqlite:////app/footprint-data/db/footprint.db
       - UPLOAD_DIR=/app/footprint-data/uploads
       - EXPORT_TMP_DIR=/app/footprint-data/tmp
