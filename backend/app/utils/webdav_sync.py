@@ -624,7 +624,7 @@ def build_album_snapshot(db: Session, user_id: int) -> tuple[dict, list[tuple[st
                 resolved_thumb = _safe_upload_path(norm_thumb)
                 if resolved_thumb.is_file():
                     thumb_name = Path(norm_thumb).name
-                    remote_thumb = f"thumbnails/{thumb_name}"
+                    remote_thumb = f"data/thumbnails/{thumb_name}"
                     media_map[remote_thumb] = resolved_thumb
             except (UnsafeStoredPath, ValueError):
                 pass
@@ -787,7 +787,11 @@ def is_user_sync_running(user_id: int) -> bool:
 
 
 def _order_media_for_upload(media_files: list[tuple[str, Path]]) -> list[tuple[str, Path, int]]:
-    """常规小图与缩略图（<=8MB）始终优先上传，大视频排在最后且按体积由小到大上传，避免单个大视频阻断照片备份。"""
+    """上传优先级：
+    0 - photos/<日期_地点>/ 下的常规照片（<=8MB），按子文件夹与文件名顺序上传，第一时间在网盘建出整齐目录；
+    1 - data/thumbnails/ 缩略图缓存；
+    2 - 大文件/视频（>8MB），按体积由小到大流式上传，绝不阻断照片备份。
+    """
     sized: list[tuple[str, Path, int]] = []
     for remote_rel, local_path in media_files:
         try:
@@ -795,7 +799,17 @@ def _order_media_for_upload(media_files: list[tuple[str, Path]]) -> list[tuple[s
         except OSError:
             continue
         sized.append((remote_rel, local_path, size))
-    sized.sort(key=lambda item: (0 if item[2] <= WEBDAV_INLINE_MAX_BYTES else 1, item[2], item[0]))
+
+    def _sort_key(item: tuple[str, Path, int]):
+        remote_rel, _path, size = item
+        is_thumb = remote_rel.startswith(("data/thumbnails/", "thumbnails/"))
+        if is_thumb:
+            return (1, 0, remote_rel)
+        if size <= WEBDAV_INLINE_MAX_BYTES:
+            return (0, 0, remote_rel)
+        return (2, size, remote_rel)
+
+    sized.sort(key=_sort_key)
     return sized
 
 
@@ -959,7 +973,7 @@ async def sync_user_to_webdav(
                             if stale_rel not in local_rel_set:
                                 delete_target = (
                                     stale_rel
-                                    if stale_rel.startswith(("photos/", "thumbnails/", "media/"))
+                                    if stale_rel.startswith(("photos/", "data/thumbnails/", "thumbnails/", "media/"))
                                     else f"media/{stale_rel}"
                                 )
                                 await client.delete_path(delete_target)
@@ -1163,10 +1177,15 @@ async def restore_user_from_webdav(
                     if target.is_file():
                         skipped_media_files += 1
                         return True
-                    # 优先从新结构 photos/<日期_地点>/ 或 thumbnails/ 拉取，兼容旧版 media/ 备份
+                    # 优先从新结构 photos/<日期_地点>/ 或 data/thumbnails/ 拉取，兼容旧版 thumbnails/ 与 media/ 备份
                     candidates: list[str] = []
                     if remote_rel:
                         candidates.append(normalize_rel_path(remote_rel))
+                    thumb_base = Path(norm).name
+                    if thumb_base.endswith(("_thumb.jpg", "_thumb.jpeg", "_thumb.webp", "_thumb.png")):
+                        for legacy_thumb in (f"data/thumbnails/{thumb_base}", f"thumbnails/{thumb_base}"):
+                            if legacy_thumb not in candidates:
+                                candidates.append(legacy_thumb)
                     candidates.append(f"media/{norm}")
                     for candidate in candidates:
                         if await client.download_file_stream(candidate, target):

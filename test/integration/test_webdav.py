@@ -247,10 +247,11 @@ class TestWebDavSyncApi:
         assert len(snap["trips"]) == 1
         assert snap["trips"][0]["title"] == "北京三日游"
 
-        # 验证原图落在「日期_地点」子文件夹下且保留原始文件名，缩略图单独落在 thumbnails/ 下
+        # 验证原图落在「日期_地点」子文件夹下且保留原始文件名，缩略图收纳在 data/thumbnails/ 下不污染根目录
         assert "/dav/时光相册/photos/2026-12-09_林芝 · 迎宾大道/linzhi.jpg" in fake.files
         assert "/dav/时光相册/photos/2025-10-01_北京三日游-故宫博物院/palace.jpg" in fake.files
-        assert any(k.startswith("/dav/时光相册/thumbnails/") and k.endswith("_thumb.jpg") for k in fake.files)
+        assert any(k.startswith("/dav/时光相册/data/thumbnails/") and k.endswith("_thumb.jpg") for k in fake.files)
+        assert not any(k.startswith("/dav/时光相册/thumbnails/") for k in fake.files)
         assert not any(k.startswith("/dav/时光相册/media/") for k in fake.files)
         assert snap["moments"][0]["photos"][0]["remote_path"] == "photos/2026-12-09_林芝 · 迎宾大道/linzhi.jpg"
         assert snap["trips"][0]["locations"][0]["photos"][0]["remote_path"] == "photos/2025-10-01_北京三日游-故宫博物院/palace.jpg"
@@ -559,7 +560,9 @@ class TestWebDavSyncApi:
         body = res.json()
         assert body["status"] == "success"
         assert body["uploaded_files"] == 3  # 1 jpg + 1 thumb + 1 mp4
-        # 大视频必须排在所有小文件之后上传
+        # 必须先传 photos/ 下的原图，再传 data/thumbnails/ 缩略图，最后传大视频
+        assert upload_order[0].endswith("/z_small.jpg")
+        assert "/data/thumbnails/" in upload_order[1]
         assert upload_order[-1].endswith("/001_clip.mp4")
         assert video_headers.get("connection") == "close"
         assert video_headers.get("content-length") == str(len(video_bytes))
