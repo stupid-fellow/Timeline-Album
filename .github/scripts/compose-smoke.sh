@@ -2,13 +2,12 @@
 set -euo pipefail
 
 project_name="footprint-smoke-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-0}"
-# compose 文件中镜像标签固定为 main，冒烟构建直接使用该标签
-image_tag="main"
 data_dir="$(mktemp -d -t footprint-compose-XXXXXXXX)"
 
 export FOOTPRINT_DATA_DIR="$data_dir"
 export JWT_SECRET="ci-compose-smoke-secret-not-for-production-64-bytes-minimum-00000000"
 export AMAP_KEY=""
+export ALLOW_REGISTRATION="false"
 export PUID="$(id -u)"
 export PGID="$(id -g)"
 
@@ -22,19 +21,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
-docker build \
-  --tag "ghcr.io/baoxinwen/footprint/backend:${image_tag}" \
-  ./backend
-docker build \
-  --tag "ghcr.io/baoxinwen/footprint/frontend:${image_tag}" \
-  ./frontend
-
 docker compose --project-name "$project_name" config --quiet
-docker compose --project-name "$project_name" up --detach --wait --wait-timeout 180
+docker compose --project-name "$project_name" up --build --detach --wait --wait-timeout 240
 
 curl --fail --silent --show-error http://127.0.0.1:8002/api/health
 curl --fail --silent --show-error http://127.0.0.1:8001/api/health
 curl --fail --silent --show-error http://127.0.0.1:8001/ > /dev/null
+
+# 全新空库初次安装必须提示 needs_setup=true 且公开注册关闭
+setup_json="$(curl --fail --silent --show-error http://127.0.0.1:8001/api/auth/setup-status)"
+echo "$setup_json" | grep -q '"needs_setup":true'
+echo "$setup_json" | grep -q '"allow_registration":false'
 
 # 主进程（PID 1）必须已降权到 PUID；exec 进入容器默认是 root，故读 /proc/1 校验
 backend_main_uid="$(docker compose --project-name "$project_name" exec --no-TTY backend sh -c "awk '/^Uid:/{print \$2}' /proc/1/status" | tr -d '[:space:]')"

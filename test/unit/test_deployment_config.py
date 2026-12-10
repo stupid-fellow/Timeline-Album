@@ -457,3 +457,22 @@ def test_backend_dockerfile_installs_ffmpeg_and_env_example_documents_video_and_
     assert "MAX_VIDEO_FILE_SIZE=" in env_example
     assert (REPOSITORY_ROOT / "scripts" / "dev-local.ps1").is_file()
     assert (REPOSITORY_ROOT / "scripts" / "run-local.sh").is_file()
+
+
+@pytest.mark.unit
+def test_pull_compose_and_ghcr_workflow_publish_multiarch_latest_images():
+    pull_compose = yaml.safe_load(
+        (REPOSITORY_ROOT / "docker-compose.pull.yml").read_text(encoding="utf-8")
+    )
+    assert "ghcr.io/" in pull_compose["services"]["frontend"]["image"]
+    assert "ghcr.io/" in pull_compose["services"]["backend"]["image"]
+    assert pull_compose["services"]["frontend"]["read_only"] is True
+    assert pull_compose["services"]["backend"]["read_only"] is True
+    assert "TMPDIR=/app/footprint-data/tmp" in pull_compose["services"]["backend"]["environment"]
+
+    workflow = (
+        REPOSITORY_ROOT / ".github" / "workflows" / "docker-build.yml"
+    ).read_text(encoding="utf-8")
+    assert "workflow_dispatch:" in workflow
+    assert "platforms: linux/amd64,linux/arm64" in workflow
+    assert "type=raw,value=latest,enable={{is_default_branch}}" in workflow

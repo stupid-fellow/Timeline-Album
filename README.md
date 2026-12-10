@@ -38,11 +38,44 @@
 
 ---
 
-## 部署方式一：VPS Docker Compose 一键部署（推荐，1C1G 可跑）
+## 部署方式一：VPS 直接拉取 GHCR 预构建镜像（最省内存，1C1G 秒起，推荐）
 
-### 1. 准备环境变量
+推送代码到 `main` 分支后，GitHub Actions（[.github/workflows/docker-build.yml](./.github/workflows/docker-build.yml)）会自动运行全量前后端测试并构建多架构（`linux/amd64` + `linux/arm64`）镜像发布到 GHCR：
+- `ghcr.io/stupid-fellow/timeline-album/frontend:latest`
+- `ghcr.io/stupid-fellow/timeline-album/backend:latest`
+
+*(首次构建完成后，在 GitHub 仓库右侧 **Packages** 中将 `frontend` 与 `backend` 两个包设为 **Public**，即可在 VPS 免登录直接拉取；若保持私有，在 VPS 执行一次 `docker login ghcr.io` 即可。)*
+
+### 1. 在 VPS 上准备配置（无需下载源码编译）
 
 ```bash
+mkdir -p album && cd album
+curl -fsSLO https://raw.githubusercontent.com/stupid-fellow/Timeline-Album/main/docker-compose.pull.yml
+curl -fsSLO https://raw.githubusercontent.com/stupid-fellow/Timeline-Album/main/.env.example
+cp .env.example .env
+# 生成 32+ 字节随机密钥填入 .env 中的 JWT_SECRET（唯一必填项）
+python3 -c "import secrets; print(secrets.token_urlsafe(36))"
+```
+
+### 2. 拉取镜像并启动
+
+```bash
+docker compose -f docker-compose.pull.yml pull
+docker compose -f docker-compose.pull.yml up -d
+```
+
+- 后续更新版本：再次执行 `docker compose -f docker-compose.pull.yml pull && docker compose -f docker-compose.pull.yml up -d` 即可完成无感升级，数据完整保留在 `./data`。
+
+---
+
+## 部署方式二：VPS Docker Compose 源码本地构建
+
+如需在 VPS 上直接从源码构建镜像：
+
+### 1. 拉取代码并准备环境变量
+
+```bash
+git clone https://github.com/stupid-fellow/Timeline-Album.git album && cd album
 cp .env.example .env
 # 生成 32+ 字节随机密钥填入 JWT_SECRET（唯一必填项）
 python3 -c "import secrets; print(secrets.token_urlsafe(36))"
@@ -97,7 +130,7 @@ server {
 
 ---
 
-## 部署方式二：本地免 Docker 运行（Windows / Linux / macOS）
+## 部署方式三：本地免 Docker 运行（Windows / Linux / macOS）
 
 环境要求：Python 3.12+、Node.js 20+（可选安装 `ffmpeg` 以自动生成视频封面与提取视频内嵌拍摄时间/定位）。
 

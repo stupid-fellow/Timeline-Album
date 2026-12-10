@@ -1,4 +1,4 @@
-FROM node:20-slim AS builder
+FROM node:22-slim AS builder
 WORKDIR /app
 COPY package.json package-lock.json ./
 # 容器内 npm ci 曾复现 "Exit handler never called"（退出码 0 但 node_modules
