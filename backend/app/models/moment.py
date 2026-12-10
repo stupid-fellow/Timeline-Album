@@ -9,6 +9,7 @@ class Moment(Base):
     __tablename__ = "moments"
     __table_args__ = (
         Index("ix_moments_user_happened", "user_id", "happened_at", "id"),
+        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

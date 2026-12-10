@@ -339,3 +339,40 @@ class TestMomentsApi:
         body = resp.json()
         assert body["location_name"] == "白堤"
         assert body["city"] == "杭州市"
+
+
+    def test_photo_urls_include_unique_version_tag_and_no_store_cache(
+        self, client, auth_headers, test_image_bytes, upload_dir
+    ):
+        """回归：删除所有照片后即便 SQLite 复用相同 photo.id，新旧照片 URL 必须不同且不走长缓存，防止点开大图串图。"""
+        m1 = client.post(
+            "/api/moments",
+            json={"happened_at": "2026-12-09T09:00:00Z", "location_name": "旧节点"},
+            headers=auth_headers,
+        ).json()["id"]
+        p1 = client.post(
+            f"/api/moments/{m1}/photos",
+            files={"file": ("old.jpg", test_image_bytes, "image/jpeg")},
+            headers=auth_headers,
+        ).json()
+        assert "?v=" in p1["original_url"]
+        assert "?v=" in p1["thumbnail_url"]
+
+        orig_resp = client.get(p1["original_url"], headers=auth_headers)
+        assert orig_resp.status_code == 200
+        assert "no-store" in orig_resp.headers.get("cache-control", "")
+
+        # 删除后重新上传，即使 ID 相同，URL 版本戳也必须不同
+        assert client.delete(f"/api/moments/{m1}", headers=auth_headers).status_code == 200
+        m2 = client.post(
+            "/api/moments",
+            json={"happened_at": "2026-12-10T09:00:00Z", "location_name": "新节点"},
+            headers=auth_headers,
+        ).json()["id"]
+        p2 = client.post(
+            f"/api/moments/{m2}/photos",
+            files={"file": ("new.jpg", test_image_bytes, "image/jpeg")},
+            headers=auth_headers,
+        ).json()
+        assert p2["original_url"] != p1["original_url"]
+        assert p2["thumbnail_url"] != p1["thumbnail_url"]

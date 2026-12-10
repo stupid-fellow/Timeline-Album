@@ -13,6 +13,7 @@ class Photo(Base):
             "(location_id IS NOT NULL) != (moment_id IS NOT NULL)",
             name="ck_photos_owner_xor",
         ),
+        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

@@ -1,4 +1,5 @@
 import logging
+from pathlib import PurePosixPath
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File
 from sqlalchemy import or_
 from sqlalchemy.exc import SQLAlchemyError
@@ -44,12 +45,15 @@ def photo_to_response(
         token = create_media_stream_token(photo.id, user_id, auth_version)
         stream_url = f"/api/photos/{photo.id}/stream?token={token}"
 
+    version_tag = PurePosixPath(photo.original_path).stem[:12] if photo.original_path else str(photo.id)
+    version_qs = f"?v={version_tag}" if version_tag else ""
+
     return PhotoResponse(
         id=photo.id,
         location_id=photo.location_id,
         moment_id=photo.moment_id,
-        original_url=f"/api/photos/{photo.id}/original",
-        thumbnail_url=f"/api/photos/{photo.id}/thumbnail" if has_thumb else "",
+        original_url=f"/api/photos/{photo.id}/original{version_qs}",
+        thumbnail_url=f"/api/photos/{photo.id}/thumbnail{version_qs}" if has_thumb else "",
         file_name=photo.file_name,
         file_size=photo.file_size,
         media_type=media_type,

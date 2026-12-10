@@ -252,7 +252,7 @@ def stored_file_range_response(
     stored_path: str,
     range_header: str | None,
     media_type_override: str | None = None,
-    cache_control: str = "private, max-age=3600",
+    cache_control: str = "private, no-store",
 ) -> Response:
     opened = open_stored_file(root, stored_path)
     media_type = media_type_override or opened.media_type
