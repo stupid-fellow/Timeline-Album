@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import BinaryIO, Iterator
 
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 
 FILE_CHUNK_SIZE = 64 * 1024
@@ -51,6 +51,19 @@ class OpenedStoredFile:
     def iter_chunks(self) -> Iterator[bytes]:
         remaining = self.size
         try:
+            while remaining > 0:
+                chunk = self.stream.read(min(FILE_CHUNK_SIZE, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+        finally:
+            self.stream.close()
+
+    def iter_range(self, start: int, length: int) -> Iterator[bytes]:
+        try:
+            self.stream.seek(start)
+            remaining = length
             while remaining > 0:
                 chunk = self.stream.read(min(FILE_CHUNK_SIZE, remaining))
                 if not chunk:
@@ -198,6 +211,82 @@ def stored_file_response(root: Path, stored_path: str) -> StreamingResponse:
         headers={
             "Content-Length": str(opened.size),
             "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+def _parse_single_byte_range(range_header: str, file_size: int) -> tuple[int, int] | None:
+    """解析单个 HTTP bytes Range 头，非法或越界返回 None。"""
+    if file_size <= 0:
+        return None
+    header = range_header.strip()
+    if not header.lower().startswith("bytes="):
+        return None
+    spec = header[6:].strip()
+    if "," in spec or "-" not in spec:
+        return None
+    start_str, end_str = spec.split("-", 1)
+    start_str, end_str = start_str.strip(), end_str.strip()
+    try:
+        if not start_str and end_str:
+            suffix = int(end_str)
+            if suffix <= 0:
+                return None
+            start = max(0, file_size - suffix)
+            end = file_size - 1
+        elif start_str:
+            start = int(start_str)
+            end = int(end_str) if end_str else file_size - 1
+            if start < 0 or start >= file_size or end < start:
+                return None
+            end = min(end, file_size - 1)
+        else:
+            return None
+    except ValueError:
+        return None
+    return start, end
+
+
+def stored_file_range_response(
+    root: Path,
+    stored_path: str,
+    range_header: str | None,
+    media_type_override: str | None = None,
+    cache_control: str = "private, max-age=3600",
+) -> Response:
+    opened = open_stored_file(root, stored_path)
+    media_type = media_type_override or opened.media_type
+    base_headers = {
+        "Accept-Ranges": "bytes",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": cache_control,
+    }
+    if not range_header:
+        return StreamingResponse(
+            opened.iter_chunks(),
+            status_code=200,
+            media_type=media_type,
+            headers={**base_headers, "Content-Length": str(opened.size)},
+        )
+
+    parsed = _parse_single_byte_range(range_header, opened.size)
+    if parsed is None:
+        opened.stream.close()
+        return Response(
+            status_code=416,
+            headers={**base_headers, "Content-Range": f"bytes */{opened.size}"},
+        )
+
+    start, end = parsed
+    length = end - start + 1
+    return StreamingResponse(
+        opened.iter_range(start, length),
+        status_code=206,
+        media_type=media_type,
+        headers={
+            **base_headers,
+            "Content-Range": f"bytes {start}-{end}/{opened.size}",
+            "Content-Length": str(length),
         },
     )
 

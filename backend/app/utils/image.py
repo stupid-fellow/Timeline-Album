@@ -29,8 +29,9 @@ def validate_image(file_bytes: bytes) -> bool:
         return False
 
 
-def save_image(file_bytes: bytes, original_filename: str) -> dict:
-    if len(file_bytes) > settings.MAX_FILE_SIZE:
+def save_image(file_bytes: bytes, original_filename: str, max_size: int | None = None) -> dict:
+    limit = settings.MAX_FILE_SIZE if max_size is None else max_size
+    if len(file_bytes) > limit:
         raise ValueError("文件大小超过限制")
 
     ext = original_filename.rsplit(".", 1)[-1].lower() if "." in original_filename else "jpg"
@@ -108,6 +109,8 @@ def _cleanup_partial_upload(original_path, thumbnail_path) -> None:
 def delete_image_files(original_path: str, thumbnail_path: str):
     upload_dir = settings.UPLOAD_DIR
     for stored_path in [original_path, thumbnail_path]:
+        if not stored_path:
+            continue
         try:
             delete_stored_file(upload_dir, stored_path)
         except (StoredFileUnavailable, UnsafeStoredPath) as e:
