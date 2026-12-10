@@ -229,4 +229,33 @@ describe('MomentsTimelineView & MomentUploadModal', () => {
     expect(apiMocks.uploadMomentMedia).toHaveBeenCalledTimes(3)
     expect(wrapper.emitted('saved')).toHaveLength(1)
   })
+
+  it('emits saved on cancel when existing media was deleted in edit mode', async () => {
+    apiMocks.deleteMomentMedia.mockResolvedValue({ data: { message: '删除成功' } })
+    const wrapper = mount(MomentUploadModal, {
+      props: {
+        visible: true,
+        editingMoment: sampleListResponse.data.items[0] as any,
+        recentLocations: [],
+        amapConfigured: false,
+        maxImageSize: 20 * 1024 * 1024,
+        maxVideoSize: 2 * 1024 * 1024 * 1024,
+      },
+      global: {
+        stubs: {
+          MomentRouteMap: MomentRouteMapStub,
+          AuthenticatedImage: AuthenticatedImageStub,
+          ElIcon: true,
+        },
+      },
+    })
+
+    await wrapper.findAll('.thumb-remove')[0].trigger('click')
+    await flushPromises()
+    expect(apiMocks.deleteMomentMedia).toHaveBeenCalledWith(11, 101)
+
+    await wrapper.get('.btn-secondary').trigger('click')
+    expect(wrapper.emitted('saved')).toHaveLength(1)
+    expect(wrapper.emitted('close')).toHaveLength(1)
+  })
 })

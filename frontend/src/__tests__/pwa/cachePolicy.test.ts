@@ -18,6 +18,8 @@ describe('Service Worker 运行时缓存规则', () => {
     it('缓存旅行、时间线、统计、照片清单与公开配置', () => {
       expect(
         verdicts(isApiDataRequest, [
+          '/api/moments',
+          '/api/moments?year=2026',
           '/api/trips',
           '/api/trips?page=2&sort=start_date',
           '/api/trips/cities',
@@ -33,6 +35,8 @@ describe('Service Worker 运行时缓存规则', () => {
           '/api/config',
         ]),
       ).toEqual([
+        ['/api/moments', true],
+        ['/api/moments?year=2026', true],
         ['/api/trips', true],
         ['/api/trips?page=2&sort=start_date', true],
         ['/api/trips/cities', true],
@@ -70,6 +74,7 @@ describe('Service Worker 运行时缓存规则', () => {
           '/api/shares/view/kT3x9Q/locations/7/photos',
           '/api/photos/42/original',
           '/api/photos/42/thumbnail',
+          '/api/photos/42/stream?token=secret-stream-token',
           '/api/photos/location',
         ]),
       ).toEqual([
@@ -91,6 +96,7 @@ describe('Service Worker 运行时缓存规则', () => {
         ['/api/shares/view/kT3x9Q/locations/7/photos', false],
         ['/api/photos/42/original', false],
         ['/api/photos/42/thumbnail', false],
+        ['/api/photos/42/stream?token=secret-stream-token', false],
         ['/api/photos/location', false],
       ])
     })

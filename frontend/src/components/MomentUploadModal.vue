@@ -53,6 +53,7 @@ const submitting = ref(false)
 const inspectingExif = ref(false)
 const exifHint = ref('')
 const createdMomentId = ref<number | null>(null)
+const existingModified = ref(false)
 const exifAlreadyApplied = ref(false)
 const userTouchedLocation = ref(false)
 
@@ -108,6 +109,7 @@ function resetForm() {
   revokeAllPreviews()
   pendingFiles.value = []
   createdMomentId.value = null
+  existingModified.value = false
   exifAlreadyApplied.value = false
   userTouchedLocation.value = false
   exifHint.value = ''
@@ -254,10 +256,19 @@ async function removeExistingPhoto(photo: Photo) {
   try {
     await deleteMomentMedia(props.editingMoment.id, photo.id)
     existingPhotos.value = existingPhotos.value.filter((p) => p.id !== photo.id)
+    existingModified.value = true
     ElMessage.success('已删除该媒体')
   } catch {
     ElMessage.error('删除媒体失败')
   }
+}
+
+function handleClose() {
+  if (submitting.value) return
+  if (existingModified.value || createdMomentId.value !== null) {
+    emit('saved')
+  }
+  emit('close')
 }
 
 function applyRecentLocation(loc: RecentLocation) {
@@ -399,14 +410,14 @@ async function handleSubmit() {
 </script>
 
 <template>
-  <div v-if="visible" class="modal-backdrop" role="dialog" aria-modal="true" :aria-label="isEditing ? '编辑时光节点' : '上传记录到时光轴'" @click.self="!submitting && emit('close')">
+  <div v-if="visible" class="modal-backdrop" role="dialog" aria-modal="true" :aria-label="isEditing ? '编辑时光节点' : '上传记录到时光轴'" @click.self="handleClose">
     <div class="modal-card">
       <header class="modal-header">
         <div>
           <p class="modal-kicker">{{ isEditing ? '编辑节点' : '新增节点' }}</p>
           <h2 class="modal-title">{{ isEditing ? '修改时间、地点与媒体' : '上传照片 / 视频到时光主轴' }}</h2>
         </div>
-        <button type="button" class="modal-close" aria-label="关闭弹窗" :disabled="submitting" @click="emit('close')">
+        <button type="button" class="modal-close" aria-label="关闭弹窗" :disabled="submitting" @click="handleClose">
           <el-icon><Close /></el-icon>
         </button>
       </header>
@@ -593,7 +604,7 @@ async function handleSubmit() {
       </div>
 
       <footer class="modal-footer">
-        <button type="button" class="btn-secondary" :disabled="submitting" @click="emit('close')">取消</button>
+        <button type="button" class="btn-secondary" :disabled="submitting" @click="handleClose">取消</button>
         <button
           type="button"
           class="btn-primary"

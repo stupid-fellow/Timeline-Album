@@ -29,7 +29,7 @@ export function isApiDataRequest({ url, sameOrigin, request }: CacheMatchInput):
   return (
     sameOrigin &&
     request.method === 'GET' &&
-    /^\/api\/(?:trips|trips\/cities|trips\/years|trips\/\d+|timeline|stats\/(?:overview|yearly|monthly|city-rank|map\/stats|map\/cities|map\/routes|map\/photos)|photos\/location\/\d+|config)$/.test(
+    /^\/api\/(?:moments|trips|trips\/cities|trips\/years|trips\/\d+|timeline|stats\/(?:overview|yearly|monthly|city-rank|map\/stats|map\/cities|map\/routes|map\/photos)|photos\/location\/\d+|config)$/.test(
       url.pathname,
     )
   )

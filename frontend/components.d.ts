@@ -25,6 +25,8 @@ declare module 'vue' {
     ElSelect: typeof import('element-plus/es')['ElSelect']
     ElUpload: typeof import('element-plus/es')['ElUpload']
     EmptyState: typeof import('./src/components/EmptyState.vue')['default']
+    MomentRouteMap: typeof import('./src/components/MomentRouteMap.vue')['default']
+    MomentUploadModal: typeof import('./src/components/MomentUploadModal.vue')['default']
     MonthBars: typeof import('./src/components/MonthBars.vue')['default']
     NoteMarkdown: typeof import('./src/components/NoteMarkdown.vue')['default']
     OfflineBanner: typeof import('./src/components/OfflineBanner.vue')['default']
