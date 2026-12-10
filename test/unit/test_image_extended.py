@@ -132,6 +132,29 @@ class TestSaveImage:
             pixel = thumb.convert("RGB").getpixel((0, 0))
             assert all(abs(actual - expected) <= 12 for actual, expected in zip(pixel, (255, 0, 0)))
 
+    def test_save_image_accepts_mpo_with_jpeg_extension(self, tmp_path):
+        """现代手机 HDR/人像 .jpg/.jpeg 照片常含多图容器（Pillow 识别为 MPO），应允许上传并生成主图缩略图。"""
+        primary = Image.new("RGB", (400, 300), color="blue")
+        secondary = Image.new("RGB", (100, 75), color="red")
+        buf = BytesIO()
+        primary.save(buf, format="MPO", save_all=True, append_images=[secondary])
+        mpo_bytes = buf.getvalue()
+        assert Image.open(BytesIO(mpo_bytes)).format == "MPO"
+
+        with patch("app.utils.image.settings") as mock_settings:
+            mock_settings.ALLOWED_EXTENSIONS = {"jpg", "jpeg", "png", "gif", "webp"}
+            mock_settings.UPLOAD_DIR = tmp_path
+            mock_settings.THUMBNAIL_WIDTH = 300
+            mock_settings.THUMBNAIL_QUALITY = 85
+            mock_settings.MAX_FILE_SIZE = 10 * 1024 * 1024
+
+            result = save_image(mpo_bytes, "img_20261209_170223.jpeg")
+            assert result["original_path"].endswith(".jpeg")
+            assert (tmp_path / result["thumbnail_path"]).exists()
+            thumb = Image.open(tmp_path / result["thumbnail_path"])
+            assert thumb.format == "JPEG"
+            assert thumb.size == (300, 225)
+
 
 @pytest.mark.unit
 class TestDeleteImageFiles:

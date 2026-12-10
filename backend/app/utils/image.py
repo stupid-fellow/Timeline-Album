@@ -10,9 +10,15 @@ Image.MAX_IMAGE_PIXELS = settings.MAX_IMAGE_PIXELS
 
 logger = logging.getLogger(__name__)
 
-# 扩展名 → Pillow 实际格式：内容与扩展名不符时拒绝（评审 M-11），
-# 否则会以错误的 Content-Type 入库，TIFF 等浏览器不支持的格式原图打不开
-_EXPECTED_FORMATS = {"jpg": "JPEG", "jpeg": "JPEG", "png": "PNG", "gif": "GIF", "webp": "WEBP"}
+# 扩展名 → Pillow 实际格式集合：内容与扩展名不符时拒绝（评审 M-11），
+# 现代手机 HDR/人像 .jpg/.jpeg 常带多图容器被 Pillow 识别为 MPO，本质仍是标准 JPEG
+_EXPECTED_FORMATS: dict[str, set[str]] = {
+    "jpg": {"JPEG", "MPO"},
+    "jpeg": {"JPEG", "MPO"},
+    "png": {"PNG"},
+    "gif": {"GIF"},
+    "webp": {"WEBP"},
+}
 
 
 def validate_image(file_bytes: bytes) -> bool:
@@ -38,7 +44,7 @@ def save_image(file_bytes: bytes, original_filename: str, max_size: int | None =
     # 严格验证扩展名在允许列表中，不再自动推断
     if ext not in settings.ALLOWED_EXTENSIONS:
         raise ValueError(f"不支持的文件格式: {ext}，允许的格式: {', '.join(settings.ALLOWED_EXTENSIONS)}")
-    expected_format = _EXPECTED_FORMATS[ext]
+    expected_formats = _EXPECTED_FORMATS[ext]
 
     file_id = uuid.uuid4().hex
     original_name = f"{file_id}.{ext}"
@@ -56,9 +62,10 @@ def save_image(file_bytes: bytes, original_filename: str, max_size: int | None =
     try:
         from io import BytesIO
         img = Image.open(BytesIO(file_bytes))
-        if (img.format or "") != expected_format:
+        if (img.format or "") not in expected_formats:
+            expected_label = "/".join(sorted(expected_formats))
             raise ValueError(
-                f"文件内容与扩展名不符: 应为 {expected_format}，实际为 {img.format or '未知'}"
+                f"文件内容与扩展名不符: 应为 {expected_label}，实际为 {img.format or '未知'}"
             )
         if hasattr(img, "n_frames") and img.n_frames > 1:
             img.seek(0)
