@@ -18,13 +18,14 @@ def validate_jwt_secret(secret: str) -> None:
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env")
 
-    APP_NAME: str = "旅行足迹地图"
+    APP_NAME: str = "时光相册"
     DEBUG: bool = False
 
     # JWT
     JWT_SECRET: str = ""
     JWT_ALGORITHM: str = "HS256"
     JWT_EXPIRE_HOURS: int = 24
+    STREAM_TOKEN_EXPIRE_SECONDS: int = 6 * 3600
 
     # Database
     # 本地开发默认值与 Docker 入口的「单一数据根」布局保持一致（评审 M-33）：
@@ -34,23 +35,28 @@ class Settings(BaseSettings):
 
     # Upload
     UPLOAD_DIR: Path = Path("data/uploads")
-    MAX_FILE_SIZE: int = 10 * 1024 * 1024  # 10MB
+    MAX_FILE_SIZE: int = 10 * 1024 * 1024  # 10MB (legacy trip photos)
+    MAX_MOMENT_IMAGE_SIZE: int = 20 * 1024 * 1024  # 20MB (moment photos)
+    MAX_VIDEO_FILE_SIZE: int = 2 * 1024 * 1024 * 1024  # 2GB (moment videos)
     MAX_IMPORT_SIZE: int = 1 * 1024 * 1024  # 1MB
     THUMBNAIL_WIDTH: int = 300
     THUMBNAIL_QUALITY: int = 85
     MAX_IMAGE_PIXELS: int = 100_000_000
     MAX_ZIP_SIZE: int = 500 * 1024 * 1024  # 500MB
-    # 整个请求体的硬上限：与 nginx 的 client_max_body_size 12M 对齐。
-    # 直连 8002（绕过 nginx）时没有这层限制，multipart 解析阶段超限分片
-    # 会整体落进容器 64MB 的 tmpfs /tmp（评审 I-23）
+    # 通用端点请求体硬上限（12MB）；媒体上传端点在中间件内放宽到 MAX_VIDEO_FILE_SIZE + 16MB
     MAX_REQUEST_BODY_SIZE: int = 12 * 1024 * 1024
     EXPORT_TMP_DIR: Path = Path("data/tmp")
     EXPORT_TMP_MAX_AGE_SECONDS: int = 24 * 60 * 60
     ALLOWED_EXTENSIONS: set = {"jpg", "jpeg", "png", "gif", "webp"}
+    ALLOWED_VIDEO_EXTENSIONS: set = {"mp4", "mov", "webm", "m4v"}
 
-    # Amap
+    # Amap & Geocoding
     AMAP_KEY: str = ""
     AMAP_SECURITY_CODE: str = ""
+    ENABLE_OSM_GEOCODE: bool = True
+
+    # Registration control (set False on public VPS after creating personal account)
+    ALLOW_REGISTRATION: bool = True
 
     # Rate limiting
     LOGIN_MAX_ATTEMPTS: int = 5

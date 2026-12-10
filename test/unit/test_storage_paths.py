@@ -5,6 +5,7 @@ import pytest
 from app.models.user import User  # noqa: F401
 from app.models.trip import Trip  # noqa: F401
 from app.models.location import Location  # noqa: F401
+from app.models.moment import Moment  # noqa: F401
 from app.models.photo import Photo
 from app.models.share import Share  # noqa: F401
 from app.utils.storage import (
@@ -82,3 +83,24 @@ def test_delete_rejects_symbolic_link_upload_root(tmp_path):
         delete_stored_file(linked_root, "photo.jpg")
 
     assert outside_photo.read_bytes() == b"keep me"
+
+
+@pytest.mark.unit
+def test_photo_validator_allows_empty_thumbnail_and_rejects_empty_original():
+    video_photo = Photo(
+        moment_id=1,
+        original_path="videos/clip.mp4",
+        thumbnail_path="",
+        file_name="clip.mp4",
+        file_size=1024,
+    )
+    assert video_photo.thumbnail_path == ""
+
+    with pytest.raises(ValueError, match="照片存储路径"):
+        Photo(
+            moment_id=1,
+            original_path="",
+            thumbnail_path="",
+            file_name="clip.mp4",
+            file_size=1024,
+        )

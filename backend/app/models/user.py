@@ -19,3 +19,4 @@ class User(Base):
     )
 
     trips: Mapped[list["Trip"]] = relationship("Trip", back_populates="user")  # noqa: F821
+    moments: Mapped[list["Moment"]] = relationship("Moment", back_populates="user")  # noqa: F821

@@ -62,5 +62,6 @@ def run_startup_migrations(engine=None) -> None:
                     "ALTER TABLE users ADD COLUMN auth_version INTEGER NOT NULL DEFAULT 1"
                 )
             )
-    logger.info("存量库登记 Alembic 基线版本")
-    command.stamp(cfg, "head")
+    logger.info("存量库登记 Alembic 基线版本并升级到最新版本")
+    command.stamp(cfg, "0001_baseline")
+    command.upgrade(cfg, "head")
