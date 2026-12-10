@@ -272,9 +272,12 @@ async function handleRestore() {
             v-model="remotePath"
             type="text"
             class="form-input"
-            placeholder="/时光相册"
+            placeholder="坚果云如 /时光相册；Alist 如 /网盘名/时光相册"
             :disabled="busy"
           />
+          <span class="field-hint">
+            Alist / OpenList 请填在已挂载存储路径下（例如 <code>/本地存储/时光相册</code>），勿直接填在 <code>/dav/</code> 虚拟根目录
+          </span>
         </div>
       </div>
 
@@ -502,6 +505,12 @@ async function handleRestore() {
   font-size: var(--text-xs);
   font-weight: 600;
   color: var(--color-ink-secondary);
+}
+
+.field-hint {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--color-ink-muted);
 }
 
 .preset-link {

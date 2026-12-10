@@ -275,3 +275,129 @@ class TestWebDavSyncApi:
         assert restored2.status_code == 200
         assert restored2.json()["restored_moments"] == 0
         assert restored2.json()["restored_trips"] == 0
+
+    def test_alist_virtual_root_405_without_existing_dir_fails_test_connection_with_hint(
+        self, client, auth_headers, monkeypatch
+    ):
+        """Alist /dav/ 虚拟根目录 MKCOL 返回 405 但目录实际不存在（PROPFIND 404），测试连接必须报错提示。"""
+        from app.api import webdav as webdav_api
+        from app.utils.webdav_sync import WebDavClient
+
+        async def alist_root_handler(request: httpx.Request) -> httpx.Response:
+            path = unquote(request.url.path).rstrip("/") or "/"
+            method = request.method.upper()
+            if method == "PROPFIND" and path == "/dav":
+                return httpx.Response(207, text="<multistatus/>")
+            if method == "MKCOL":
+                return httpx.Response(405, text="Method Not Allowed")
+            if method == "PROPFIND":
+                return httpx.Response(404, text="object not found")
+            return httpx.Response(500, text="storage not found")
+
+        transport = httpx.MockTransport(alist_root_handler)
+        monkeypatch.setattr(
+            webdav_api,
+            "_client_factory",
+            lambda u, user, pw, rp: WebDavClient(u, user, pw, rp, transport=transport),
+        )
+
+        resp = client.post(
+            "/api/webdav/test",
+            json={
+                "server_url": "https://alist.example.com/dav/",
+                "username": "admin",
+                "password": "secret",
+                "remote_path": "/时光相册",
+            },
+            headers=auth_headers,
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["ok"] is False
+        assert "Alist" in body["message"]
+
+    def test_put_retries_transient_500_and_surfaces_upstream_error_with_checkpoint(
+        self, client, auth_headers, test_image_bytes, upload_dir, monkeypatch
+    ):
+        """瞬时 HTTP 500 自动重试恢复；持续 500 时透出服务端响应体并保留已成功文件的断点清单。"""
+        from app.api import webdav as webdav_api
+        from app.utils import webdav_sync
+
+        monkeypatch.setattr(webdav_sync.WebDavClient, "RETRY_DELAYS", (0.0, 0.0))
+
+        fake = FakeWebDavServer(username="davuser", password="davpass")
+        transient_fired = {"done": False}
+        fail_always_suffix = {"suffix": None}
+
+        base_handler = fake.handler
+
+        async def flaky_handler(request: httpx.Request) -> httpx.Response:
+            path = unquote(request.url.path)
+            if request.method.upper() == "PUT" and "/media/" in path:
+                if fail_always_suffix["suffix"] and path.endswith(fail_always_suffix["suffix"]):
+                    return httpx.Response(500, text='{"error":"upstream disk quota exceeded"}')
+                if not transient_fired["done"]:
+                    transient_fired["done"] = True
+                    return httpx.Response(500, text="temporary upstream glitch")
+            return await base_handler(request)
+
+        transport = httpx.MockTransport(flaky_handler)
+        monkeypatch.setattr(
+            webdav_api,
+            "_client_factory",
+            lambda u, user, pw, rp: webdav_sync.WebDavClient(u, user, pw, rp, transport=transport),
+        )
+
+        client.put(
+            "/api/webdav/config",
+            json={
+                "enabled": True,
+                "server_url": "https://dav.example.com/dav/",
+                "username": "davuser",
+                "password": "davpass",
+                "remote_path": "/时光相册",
+                "auto_sync_interval_minutes": 60,
+                "sync_on_change": True,
+                "sync_media": True,
+                "sync_delete": False,
+            },
+            headers=auth_headers,
+        )
+
+        mid = client.post(
+            "/api/moments",
+            json={"happened_at": "2026-12-09T09:00:00Z", "location_name": "测试"},
+            headers=auth_headers,
+        ).json()["id"]
+        client.post(
+            f"/api/moments/{mid}/photos",
+            files={"file": ("a.jpg", test_image_bytes, "image/jpeg")},
+            headers=auth_headers,
+        )
+
+        # 1. 瞬时 500 自动重试后成功
+        s1 = client.post("/api/webdav/sync", headers=auth_headers)
+        assert s1.status_code == 200
+        assert s1.json()["status"] == "success"
+        assert transient_fired["done"] is True
+        assert s1.json()["uploaded_files"] == 2
+
+        # 2. 再传一张图，让 _thumb.jpg 持续 500，验证原图进度已保存且错误信息透出上游原因
+        client.post(
+            f"/api/moments/{mid}/photos",
+            files={"file": ("b.jpg", test_image_bytes, "image/jpeg")},
+            headers=auth_headers,
+        )
+        fail_always_suffix["suffix"] = "_thumb.jpg"
+        s2 = client.post("/api/webdav/sync", headers=auth_headers)
+        assert s2.status_code == 200
+        assert s2.json()["status"] == "error"
+        assert "upstream disk quota exceeded" in s2.json()["message"]
+
+        # 恢复正常后再次同步，之前已经成功的原图会被增量跳过，只补传失败的缩略图（1 个文件）
+        fail_always_suffix["suffix"] = None
+        s3 = client.post("/api/webdav/sync", headers=auth_headers)
+        assert s3.status_code == 200
+        assert s3.json()["status"] == "success"
+        assert s3.json()["uploaded_files"] == 1
+        assert s3.json()["skipped_files"] == 3

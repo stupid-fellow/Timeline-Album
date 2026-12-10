@@ -7,6 +7,7 @@ import logging
 import mimetypes
 import os
 from pathlib import Path
+import re
 from typing import AsyncIterator, Callable
 from urllib.parse import quote
 
@@ -26,8 +27,23 @@ from app.utils.webdav_crypto import decrypt_secret
 logger = logging.getLogger(__name__)
 
 WEBDAV_STREAM_CHUNK_SIZE = 256 * 1024  # 256KB 流式分块，上传大视频不占内存
+WEBDAV_INLINE_MAX_BYTES = 8 * 1024 * 1024  # <=8MB 图片与缩略图直接定长 bytes 上传，规避部分 WebDAV 分块流兼容问题
+_RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 SNAPSHOT_REL_PATH = "data/album_snapshot.json"
 MANIFEST_REL_PATH = "data/sync_manifest.json"
+
+
+def _extract_error_snippet(resp: httpx.Response, max_len: int = 180) -> str:
+    """提取并清洗 WebDAV 服务端返回的错误摘要（去除 HTML 标签并折叠空白）。"""
+    try:
+        raw = resp.text or ""
+    except Exception:
+        return ""
+    cleaned = re.sub(r"<[^>]+>", " ", raw)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return ""
+    return cleaned[:max_len] + ("..." if len(cleaned) > max_len else "")
 
 
 def _utc_now() -> datetime:
@@ -84,6 +100,8 @@ async def _stream_file_chunks(path: Path) -> AsyncIterator[bytes]:
 
 class WebDavClient:
     """兼容坚果云 / Alist / Nextcloud / 群晖 NAS 的异步 WebDAV 客户端。"""
+
+    RETRY_DELAYS: tuple[float, ...] = (1.0, 2.5)
 
     def __init__(
         self,
@@ -142,8 +160,15 @@ class WebDavClient:
             return self.base_url + "/"
         return self.base_url + "/" + "/".join(parts)
 
+    async def _dir_exists(self, url: str) -> bool:
+        for candidate in (url, url.rstrip("/") + "/"):
+            probe = await self.client.request("PROPFIND", candidate, headers={"Depth": "0"})
+            if probe.status_code in (200, 207):
+                return True
+        return False
+
     async def ensure_dir(self, rel_dir: str = "") -> None:
-        """递归创建远端目录（含 remote_root），幂等容忍已存在目录。"""
+        """递归创建远端目录（含 remote_root），通过 PROPFIND 确认 405/409 目录真实存在。"""
         full_rel = "/".join(p for p in (self.remote_root, normalize_rel_path(rel_dir)) if p)
         if not full_rel or full_rel in self._created_dirs:
             return
@@ -155,18 +180,26 @@ class WebDavClient:
                 continue
             url = self.build_url(accum, include_root=False)
             resp = await self.client.request("MKCOL", url)
-            if resp.status_code in (200, 201, 204, 301, 302, 405):
+            if resp.status_code in (200, 201, 204):
                 self._created_dirs.add(accum)
                 continue
-            if resp.status_code == 409:
-                # 某些 WebDAV（如部分 NAS）对已存在目录返回 409，用 PROPFIND 二次确认
-                probe = await self.client.request("PROPFIND", url, headers={"Depth": "0"})
-                if probe.status_code in (200, 207):
+            if resp.status_code in (301, 302, 405, 409):
+                # 405/409 既可能表示目录已存在，也可能是 Alist/OpenList 虚拟根目录禁止直接建目录——
+                # 必须用 PROPFIND 二次核验目录是否真实存在，避免假阳性通过测试后 PUT 报 500
+                if await self._dir_exists(url):
                     self._created_dirs.add(accum)
                     continue
+                snippet = _extract_error_snippet(resp)
+                detail = f"：{snippet}" if snippet else ""
+                raise RuntimeError(
+                    f"无法创建远端目录 /{accum} (HTTP {resp.status_code}{detail})。"
+                    "若使用 Alist / OpenList，请将「远端同步目录」填写到已挂载存储路径下（例如 /网盘名称/时光相册）并确认账号具备写入权限"
+                )
             if resp.status_code in (401, 403):
                 raise PermissionError(f"WebDAV 鉴权失败或无创建目录权限 (HTTP {resp.status_code})")
-            raise RuntimeError(f"创建远端目录 /{accum} 失败 (HTTP {resp.status_code})")
+            snippet = _extract_error_snippet(resp)
+            detail = f"：{snippet}" if snippet else ""
+            raise RuntimeError(f"创建远端目录 /{accum} 失败 (HTTP {resp.status_code}{detail})")
 
     async def test_connection(self) -> tuple[bool, str]:
         try:
@@ -180,42 +213,79 @@ class WebDavClient:
             if probe.status_code == 405:
                 probe = await self.client.request("OPTIONS", self.base_url + "/")
             if probe.status_code >= 400:
-                return False, f"无法访问 WebDAV 服务（HTTP {probe.status_code}）"
+                snippet = _extract_error_snippet(probe)
+                detail = f"：{snippet}" if snippet else ""
+                return False, f"无法访问 WebDAV 服务（HTTP {probe.status_code}{detail}）"
 
             await self.ensure_dir("")
-            return True, f"连接成功，远端目录 /{self.remote_root or ''} 已就绪"
+            # 做一次轻量写入并清理探针，确保目标目录真正可写（避免 Alist 只读/虚拟目录假通过）
+            probe_rel = ".timeline_album_probe"
+            await self.put_bytes(probe_rel, b"ok", content_type="text/plain")
+            await self.delete_path(probe_rel)
+            return True, f"连接与写入权限测试通过，远端目录 /{self.remote_root or ''} 已就绪"
         except PermissionError as exc:
             return False, str(exc)
         except Exception as exc:
             return False, f"连接失败：{exc}"
 
+    async def _put_with_retry(
+        self,
+        norm: str,
+        build_content,
+        headers: dict[str, str],
+        action_label: str,
+    ) -> None:
+        url = self.build_url(norm)
+        total_attempts = 1 + len(self.RETRY_DELAYS)
+        last_err = ""
+        for attempt in range(total_attempts):
+            try:
+                resp = await self.client.put(url, content=build_content(), headers=headers)
+                if resp.status_code in (200, 201, 204):
+                    return
+                snippet = _extract_error_snippet(resp)
+                detail = f" — {snippet}" if snippet else ""
+                last_err = f"{action_label} {norm} 失败 (HTTP {resp.status_code}{detail})"
+                if resp.status_code not in _RETRYABLE_STATUS_CODES or attempt >= len(self.RETRY_DELAYS):
+                    raise RuntimeError(last_err)
+            except httpx.TransportError as exc:
+                last_err = f"{action_label} {norm} 网络错误：{exc}"
+                if attempt >= len(self.RETRY_DELAYS):
+                    raise RuntimeError(last_err) from exc
+            delay = self.RETRY_DELAYS[attempt]
+            if delay > 0:
+                await asyncio.sleep(delay)
+        raise RuntimeError(last_err or f"{action_label} {norm} 失败")
+
     async def put_bytes(self, rel_path: str, data: bytes, content_type: str = "application/octet-stream") -> None:
         norm = normalize_rel_path(rel_path)
         parent = norm.rsplit("/", 1)[0] if "/" in norm else ""
         await self.ensure_dir(parent)
-        url = self.build_url(norm)
-        resp = await self.client.put(
-            url,
-            content=data,
-            headers={"Content-Type": content_type},
+        await self._put_with_retry(
+            norm,
+            lambda: data,
+            {"Content-Type": content_type, "Content-Length": str(len(data))},
+            "上传",
         )
-        if resp.status_code not in (200, 201, 204):
-            raise RuntimeError(f"上传 {norm} 失败 (HTTP {resp.status_code})")
 
     async def put_file_stream(self, rel_path: str, local_path: Path, content_type: str | None = None) -> None:
         norm = normalize_rel_path(rel_path)
         parent = norm.rsplit("/", 1)[0] if "/" in norm else ""
         await self.ensure_dir(parent)
-        url = self.build_url(norm)
         size = local_path.stat().st_size
         ct = content_type or mimetypes.guess_type(local_path.name)[0] or "application/octet-stream"
-        resp = await self.client.put(
-            url,
-            content=_stream_file_chunks(local_path),
-            headers={"Content-Type": ct, "Content-Length": str(size)},
-        )
-        if resp.status_code not in (200, 201, 204):
-            raise RuntimeError(f"流式上传 {norm} 失败 (HTTP {resp.status_code})")
+        headers = {"Content-Type": ct, "Content-Length": str(size)}
+        if size <= WEBDAV_INLINE_MAX_BYTES:
+            # 小文件（缩略图与常规照片）直接以定长 bytes 上传，兼容所有 WebDAV 代理与重定向重试
+            file_bytes = local_path.read_bytes()
+            await self._put_with_retry(norm, lambda: file_bytes, headers, "上传")
+        else:
+            await self._put_with_retry(
+                norm,
+                lambda: _stream_file_chunks(local_path),
+                headers,
+                "流式上传",
+            )
 
     async def get_bytes(self, rel_path: str) -> bytes | None:
         url = self.build_url(rel_path)
@@ -525,10 +595,20 @@ async def sync_user_to_webdav(
             if password:
                 err_msg = err_msg.replace(password, "***")
             logger.warning("WebDAV 同步失败 (user_id=%s): %s", config.user_id, err_msg)
+            # 保存已成功上传的断点清单，下次点“立即同步”直接跳过已传文件继续续传
+            if uploaded_files > 0 or deleted_files > 0:
+                config.synced_manifest_json = json.dumps(new_manifest, ensure_ascii=False)
+                config.last_sync_uploaded_files = uploaded_files
+                config.last_sync_skipped_files = skipped_files
             config.last_sync_status = "error"
             config.last_sync_message = f"同步失败：{err_msg}"
             db.commit()
-            return SyncResult(status="error", message=config.last_sync_message)
+            return SyncResult(
+                status="error",
+                message=config.last_sync_message,
+                uploaded_files=uploaded_files,
+                skipped_files=skipped_files,
+            )
 
 
 async def restore_user_from_webdav(
