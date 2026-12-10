@@ -43,14 +43,68 @@ export interface Location {
   photo_count: number
 }
 
+export type MediaType = 'image' | 'video'
+
 export interface Photo {
   id: number
-  location_id: number
+  location_id: number | null
+  moment_id?: number | null
   original_url: string
   thumbnail_url: string
   file_name: string
   file_size: number
+  media_type?: MediaType
+  mime_type?: string
+  duration?: number | null
+  taken_at?: string | null
+  latitude?: number | null
+  longitude?: number | null
+  has_thumbnail?: boolean
+  stream_url?: string | null
   created_at: string
+}
+
+export interface Moment {
+  id: number
+  happened_at: string
+  location_name: string
+  address: string
+  city: string
+  province: string
+  latitude: number | null
+  longitude: number | null
+  note: string | null
+  created_at: string
+  updated_at: string
+  photos: Photo[]
+}
+
+export interface RecentLocation {
+  location_name: string
+  address: string
+  city: string
+  province: string
+  latitude: number | null
+  longitude: number | null
+}
+
+export interface MomentListResponse {
+  items: Moment[]
+  total: number
+  years: number[]
+  recent_locations: RecentLocation[]
+}
+
+export interface ExifInspectResult {
+  taken_at: string | null
+  latitude: number | null
+  longitude: number | null
+  geocode: {
+    location_name: string
+    address: string
+    city: string
+    province: string
+  } | null
 }
 
 export interface CityMarker {

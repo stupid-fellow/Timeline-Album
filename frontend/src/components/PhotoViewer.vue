@@ -3,15 +3,18 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowLeft, ArrowRight, Close } from '@element-plus/icons-vue'
 import AuthenticatedImage from './AuthenticatedImage.vue'
 
-interface Photo {
+interface ViewerMediaItem {
   id: number
   original_url: string
   thumbnail_url: string
   file_name: string
+  media_type?: 'image' | 'video'
+  stream_url?: string | null
+  taken_at?: string | null
 }
 
 const props = defineProps<{
-  photos: Photo[]
+  photos: ViewerMediaItem[]
   index: number
   visible: boolean
 }>()
@@ -21,14 +24,33 @@ const emit = defineEmits<{
   'update:index': [value: number]
 }>()
 
+const currentMedia = computed(() => props.photos[props.index])
+const isCurrentVideo = computed(() => currentMedia.value?.media_type === 'video')
 const canPrev = computed(() => props.index > 0)
 const canNext = computed(() => props.index < props.photos.length - 1)
 const viewerRef = ref<HTMLElement | null>(null)
+const videoRef = ref<HTMLVideoElement | null>(null)
 const closeButtonRef = ref<{ $el?: HTMLElement } | HTMLElement | null>(null)
 let previouslyFocusedElement: HTMLElement | null = null
 
-function prev() { if (canPrev.value) emit('update:index', props.index - 1) }
-function next() { if (canNext.value) emit('update:index', props.index + 1) }
+function pauseVideo() {
+  if (videoRef.value && typeof videoRef.value.pause === 'function') {
+    videoRef.value.pause()
+  }
+}
+
+function prev() {
+  if (canPrev.value) {
+    pauseVideo()
+    emit('update:index', props.index - 1)
+  }
+}
+function next() {
+  if (canNext.value) {
+    pauseVideo()
+    emit('update:index', props.index + 1)
+  }
+}
 
 function trapTabFocus(e: KeyboardEvent) {
   const controls = Array.from(
@@ -54,13 +76,14 @@ function handleKeydown(e: KeyboardEvent) {
     trapTabFocus(e)
     return
   }
-  if (e.key === 'Escape') emit('close')
-  if (e.key === 'ArrowLeft' && props.index > 0) emit('update:index', props.index - 1)
-  if (e.key === 'ArrowRight' && props.index < props.photos.length - 1) emit('update:index', props.index + 1)
+  if (e.key === 'Escape') {
+    pauseVideo()
+    emit('close')
+  }
+  if (e.key === 'ArrowLeft' && props.index > 0) prev()
+  if (e.key === 'ArrowRight' && props.index < props.photos.length - 1) next()
 }
 
-// 触摸手势（PRD 6.2 移动端：左右滑切换、下滑关闭）。
-// 事件挂在查看器容器上并使用 passive 监听，不阻止滚动默认行为之外的任何交互。
 const SWIPE_HORIZONTAL_THRESHOLD = 50
 const SWIPE_DOWN_THRESHOLD = 80
 const SWIPE_VERTICAL_RATIO = 1.5
@@ -69,7 +92,6 @@ let touchStartX = 0
 let touchStartY = 0
 
 function handleTouchStart(e: TouchEvent) {
-  // 已在追踪某根手指时忽略后续落指，避免双指捏合/第二根手指覆写起点
   if (trackedTouchId !== null) return
   const touch = e.changedTouches[0]
   if (!touch) return
@@ -79,7 +101,6 @@ function handleTouchStart(e: TouchEvent) {
 }
 
 function handleTouchEnd(e: TouchEvent) {
-  // 只结算最初追踪的那根手指；仍有手指按住时不结算（防双指误判）
   let touch: Touch | undefined
   for (let i = 0; i < e.changedTouches.length; i++) {
     if (e.changedTouches[i].identifier === trackedTouchId) {
@@ -93,17 +114,17 @@ function handleTouchEnd(e: TouchEvent) {
   const dx = touch.clientX - touchStartX
   const dy = touch.clientY - touchStartY
 
-  // 下滑关闭：垂直位移明显大于水平位移时才判定，避免误伤左右滑动
   if (dy > SWIPE_DOWN_THRESHOLD && Math.abs(dy) > Math.abs(dx) * SWIPE_VERTICAL_RATIO) {
+    pauseVideo()
     emit('close')
     return
   }
 
   if (Math.abs(dx) < SWIPE_HORIZONTAL_THRESHOLD || Math.abs(dx) <= Math.abs(dy)) return
   if (dx < 0) {
-    next()   // 向左滑 → 下一张
+    next()
   } else {
-    prev()   // 向右滑 → 上一张
+    prev()
   }
 }
 
@@ -127,8 +148,6 @@ function restoreFocus() {
   previouslyFocusedElement = null
 }
 
-// 打开期间锁定背景滚动：查看器是不可滚动的全屏覆盖层，
-// 滚动链会传导到 document 导致背后页面滚动（评审 R4-5）
 let savedBodyOverflow: string | null = null
 
 function lockBodyScroll() {
@@ -143,12 +162,30 @@ function restoreBodyScroll() {
   }
 }
 
+function formatTakenAt(raw?: string | null): string {
+  if (!raw) return ''
+  const d = new Date(raw)
+  if (Number.isNaN(d.getTime())) return raw
+  return d.toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
+watch(() => props.index, () => {
+  pauseVideo()
+})
+
 watch(() => props.visible, (visible, wasVisible) => {
   if (visible && !wasVisible) {
     rememberFocusAndOpen()
     lockBodyScroll()
   }
   if (!visible && wasVisible) {
+    pauseVideo()
     restoreFocus()
     restoreBodyScroll()
   }
@@ -162,6 +199,7 @@ onMounted(() => {
   }
 })
 onUnmounted(() => {
+  pauseVideo()
   document.removeEventListener('keydown', handleKeydown)
   restoreFocus()
   restoreBodyScroll()
@@ -187,10 +225,25 @@ onUnmounted(() => {
       <el-icon><ArrowLeft /></el-icon>
     </el-button>
     <div class="viewer-content">
+      <video
+        v-if="isCurrentVideo && currentMedia"
+        ref="videoRef"
+        class="viewer-video"
+        :src="currentMedia.stream_url || currentMedia.original_url"
+        controls
+        playsinline
+        preload="metadata"
+      ></video>
       <AuthenticatedImage
-        :src="photos[index]?.original_url"
-        :alt="photos[index]?.file_name || `照片 ${index + 1}`"
+        v-else
+        :src="currentMedia?.original_url"
+        :alt="currentMedia?.file_name || `照片 ${index + 1}`"
       />
+      <div v-if="currentMedia && (currentMedia.file_name || currentMedia.taken_at)" class="viewer-caption">
+        <span>{{ currentMedia.file_name }}</span>
+        <span v-if="currentMedia.taken_at"> · {{ formatTakenAt(currentMedia.taken_at) }}</span>
+        <span>（{{ index + 1 }} / {{ photos.length }}）</span>
+      </div>
     </div>
     <el-button class="viewer-next" circle aria-label="下一张照片" @click="next" :disabled="!canNext">
       <el-icon><ArrowRight /></el-icon>
@@ -199,10 +252,66 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.photo-viewer { position: fixed; inset: 0; background: rgba(0,0,0,0.9); z-index: 2000; display: flex; align-items: center; justify-content: center; }
-.viewer-close { position: absolute; top: 20px; right: 20px; z-index: 10; }
-.viewer-prev, .viewer-next { position: absolute; top: 50%; transform: translateY(-50%); z-index: 10; }
-.viewer-prev { left: 20px; }
-.viewer-next { right: 20px; }
-.viewer-content img { max-width: 90vw; max-height: 90vh; object-fit: contain; }
+.photo-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  background: rgba(12, 12, 11, 0.92);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 64px;
+}
+
+.viewer-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  max-width: 90vw;
+  max-height: 88vh;
+  gap: 12px;
+}
+
+.viewer-content :deep(img),
+.viewer-video {
+  max-width: 86vw;
+  max-height: 80vh;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  background: #000;
+}
+
+.viewer-caption {
+  color: rgba(244, 242, 236, 0.84);
+  font-size: var(--text-xs);
+  text-align: center;
+  max-width: 80vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewer-close {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  z-index: 2001;
+}
+
+.viewer-prev {
+  position: fixed;
+  left: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2001;
+}
+
+.viewer-next {
+  position: fixed;
+  right: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2001;
+}
 </style>

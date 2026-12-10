@@ -331,4 +331,33 @@ describe('PhotoViewer', () => {
     expect(document.activeElement).toBe(close)
     outside.remove()
   })
+
+  it('renders a native streaming video element for video items without fetching a blob via axios', async () => {
+    const adapter = vi.fn()
+    request.defaults.adapter = adapter
+    const mixedMedia = [
+      {
+        id: 10,
+        original_url: '/api/photos/10/original',
+        thumbnail_url: '',
+        stream_url: '/api/photos/10/stream?token=signed-stream-token',
+        file_name: 'sunset.mp4',
+        media_type: 'video' as const,
+        taken_at: '2026-08-20T18:30:00',
+      },
+      mockPhotos[0],
+    ]
+
+    const wrapper = mount(PhotoViewer, {
+      props: { photos: mixedMedia, index: 0, visible: true },
+      global: { stubs: globalStubs },
+    })
+    await flushPromises()
+
+    const videoEl = wrapper.get('.viewer-content video')
+    expect(videoEl.attributes('src')).toBe('/api/photos/10/stream?token=signed-stream-token')
+    expect(videoEl.attributes('controls')).toBeDefined()
+    expect(adapter).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('sunset.mp4')
+  })
 })
