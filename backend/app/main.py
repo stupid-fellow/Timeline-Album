@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from app.core.config import settings, validate_jwt_secret
 from app.core.migrations import run_startup_migrations
 from app.utils.zip_utils import cleanup_stale_temp_zips
-from app.api import auth, trips, photos, shares, stats, timeline, export_import, amap, account, search
+from app.api import auth, trips, photos, shares, stats, timeline, export_import, amap, account, search, moments
 
 
 def _sanitize_error_value(value):
@@ -42,7 +42,9 @@ async def lifespan(app):
     yield
     # 关闭 HTTP 客户端，释放连接资源
     from app.api.amap import close_http_client
+    from app.utils.geocoding import close_geocode_client
     await close_http_client()
+    await close_geocode_client()
 
 
 app = FastAPI(title=settings.APP_NAME, lifespan=lifespan)
@@ -61,8 +63,14 @@ class RequestBodyLimitMiddleware:
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
-            # 请求时读配置，测试可以按需调整上限
-            limit = settings.MAX_REQUEST_BODY_SIZE
+            path = scope.get("path", "")
+            # 时光节点媒体上传放宽至 2GB+16MB（流式落盘）；EXIF 预检为图片上限+2MB；其余保持 12MB 抗 DoS
+            if path.startswith("/api/moments/") and path.endswith("/photos"):
+                limit = settings.MAX_VIDEO_FILE_SIZE + 16 * 1024 * 1024
+            elif path == "/api/moments/inspect-exif":
+                limit = settings.MAX_MOMENT_IMAGE_SIZE + 2 * 1024 * 1024
+            else:
+                limit = settings.MAX_REQUEST_BODY_SIZE
             for key, value in scope.get("headers", []):
                 if key == b"content-length" and value.isdigit() and int(value) > limit:
                     response = JSONResponse({"detail": "请求体过大"}, status_code=413)
@@ -98,6 +106,7 @@ app.include_router(export_import.router)
 app.include_router(amap.router)
 app.include_router(account.router)
 app.include_router(search.router)
+app.include_router(moments.router)
 
 
 @app.get("/api/health")
@@ -107,8 +116,12 @@ def health():
 
 @app.get("/api/config")
 def get_config():
-    """Return the public browser-side AMap configuration."""
+    """Return the public browser-side map and upload capability configuration."""
     return {
         "amap_key": settings.AMAP_KEY,
         "amap_security_code": settings.AMAP_SECURITY_CODE,
+        "amap_configured": bool(settings.AMAP_KEY),
+        "allow_registration": settings.ALLOW_REGISTRATION,
+        "max_image_size": settings.MAX_MOMENT_IMAGE_SIZE,
+        "max_video_size": settings.MAX_VIDEO_FILE_SIZE,
     }

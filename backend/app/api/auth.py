@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import (
     hash_password,
@@ -42,8 +43,16 @@ _DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(16))
 router = APIRouter(prefix="/api/auth", tags=["认证"])
 
 
+@router.get("/registration-status")
+def registration_status():
+    """返回当前是否允许新用户注册（公开只读，不泄露任何密钥）。"""
+    return {"allow_registration": settings.ALLOW_REGISTRATION}
+
+
 @router.post("/register")
 def register(req: RegisterRequest, request: Request, db: Session = Depends(get_db)):
+    if not settings.ALLOW_REGISTRATION:
+        raise HTTPException(status_code=403, detail="当前已关闭新用户注册")
     ip = request.client.host
     check_register_rate(ip)
 

@@ -10,10 +10,13 @@ def test_public_map_config_includes_security_code(client, monkeypatch):
     response = client.get("/api/config")
 
     assert response.status_code == 200
-    assert response.json() == {
-        "amap_key": "test-map-key",
-        "amap_security_code": "",
-    }
+    body = response.json()
+    assert body["amap_key"] == "test-map-key"
+    assert body["amap_security_code"] == ""
+    assert body["amap_configured"] is True
+    assert body["allow_registration"] is True
+    assert body["max_image_size"] == settings.MAX_MOMENT_IMAGE_SIZE
+    assert body["max_video_size"] == settings.MAX_VIDEO_FILE_SIZE
 
 
 @pytest.mark.integration

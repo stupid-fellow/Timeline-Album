@@ -1,33 +1,85 @@
 import logging
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File
+from sqlalchemy import or_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import get_current_user_id
+from app.core.security import (
+    create_media_stream_token,
+    get_current_user_id,
+    verify_media_stream_token,
+)
 from app.core.config import settings
 from app.models.location import Location
+from app.models.moment import Moment
 from app.models.trip import Trip
 from app.models.photo import Photo
+from app.models.user import User
 from app.schemas.photo import PhotoResponse
 from app.utils.image import validate_image, save_image, delete_image_files
 from app.utils.upload import UploadSizeExceeded, read_upload_limited_sync
-from app.utils.storage import StoredFileUnavailable, UnsafeStoredPath, stored_file_response
+from app.utils.storage import (
+    StoredFileUnavailable,
+    UnsafeStoredPath,
+    stored_file_range_response,
+    stored_file_response,
+)
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/photos", tags=["照片管理"])
 
 
-def _photo_response(photo: Photo) -> PhotoResponse:
+def photo_to_response(
+    photo: Photo,
+    user_id: int | None = None,
+    auth_version: int | None = None,
+) -> PhotoResponse:
+    media_type = getattr(photo, "media_type", "image") or "image"
+    mime_type = getattr(photo, "mime_type", "image/jpeg") or "image/jpeg"
+    has_thumb = bool(photo.thumbnail_path)
+    stream_url = None
+    if media_type == "video" and user_id is not None and auth_version is not None:
+        token = create_media_stream_token(photo.id, user_id, auth_version)
+        stream_url = f"/api/photos/{photo.id}/stream?token={token}"
+
     return PhotoResponse(
         id=photo.id,
         location_id=photo.location_id,
+        moment_id=photo.moment_id,
         original_url=f"/api/photos/{photo.id}/original",
-        thumbnail_url=f"/api/photos/{photo.id}/thumbnail",
+        thumbnail_url=f"/api/photos/{photo.id}/thumbnail" if has_thumb else "",
         file_name=photo.file_name,
         file_size=photo.file_size,
+        media_type=media_type,
+        mime_type=mime_type,
+        duration=photo.duration,
+        taken_at=photo.taken_at.isoformat() if photo.taken_at else None,
+        latitude=photo.latitude,
+        longitude=photo.longitude,
+        has_thumbnail=has_thumb,
+        stream_url=stream_url,
         created_at=photo.created_at.isoformat(),
+    )
+
+
+def _photo_response(photo: Photo) -> PhotoResponse:
+    return photo_to_response(photo)
+
+
+def get_owned_photo(db: Session, photo_id: int, user_id: int) -> Photo | None:
+    """校验照片归属（同时兼容旅行地点照片与时光主轴节点媒体）。"""
+    return (
+        db.query(Photo)
+        .outerjoin(Location, Photo.location_id == Location.id)
+        .outerjoin(Trip, Location.trip_id == Trip.id)
+        .outerjoin(Moment, Photo.moment_id == Moment.id)
+        .filter(
+            Photo.id == photo_id,
+            or_(Trip.user_id == user_id, Moment.user_id == user_id),
+        )
+        .first()
     )
 
 
@@ -98,17 +150,47 @@ def upload_photo(
 @router.get("/{photo_id}/original")
 def get_original(
     photo_id: int,
+    request: Request,
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
-    photo = db.query(Photo).join(Location).join(Trip).filter(
-        Photo.id == photo_id,
-        Trip.user_id == user_id,
-    ).first()
+    photo = get_owned_photo(db, photo_id, user_id)
     if not photo:
         raise HTTPException(status_code=404, detail="照片不存在")
     try:
-        return stored_file_response(settings.UPLOAD_DIR, photo.original_path)
+        return stored_file_range_response(
+            settings.UPLOAD_DIR,
+            photo.original_path,
+            request.headers.get("range"),
+            media_type_override=photo.mime_type or None,
+        )
+    except (StoredFileUnavailable, UnsafeStoredPath):
+        raise HTTPException(status_code=404, detail="文件不存在")
+
+
+@router.get("/{photo_id}/stream")
+def stream_media(
+    photo_id: int,
+    request: Request,
+    token: str = Query(..., min_length=1),
+    db: Session = Depends(get_db),
+):
+    """通过短时效 HMAC 签名流令牌提供 HTTP 206 Range 流式视频播放，避免浏览器整包拉进内存。"""
+    user_id = verify_media_stream_token(token, photo_id, db)
+    if user_id is None:
+        raise HTTPException(status_code=401, detail="流播放令牌无效或已过期")
+    photo = get_owned_photo(db, photo_id, user_id)
+    if not photo:
+        raise HTTPException(status_code=404, detail="媒体不存在")
+    try:
+        resp = stored_file_range_response(
+            settings.UPLOAD_DIR,
+            photo.original_path,
+            request.headers.get("range"),
+            media_type_override=photo.mime_type or None,
+        )
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        return resp
     except (StoredFileUnavailable, UnsafeStoredPath):
         raise HTTPException(status_code=404, detail="文件不存在")
 
@@ -119,11 +201,8 @@ def get_thumbnail(
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
-    photo = db.query(Photo).join(Location).join(Trip).filter(
-        Photo.id == photo_id,
-        Trip.user_id == user_id,
-    ).first()
-    if not photo:
+    photo = get_owned_photo(db, photo_id, user_id)
+    if not photo or not photo.thumbnail_path:
         raise HTTPException(status_code=404, detail="照片不存在")
     try:
         return stored_file_response(settings.UPLOAD_DIR, photo.thumbnail_path)
@@ -137,10 +216,7 @@ def delete_photo(
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
 ):
-    photo = db.query(Photo).join(Location).join(Trip).filter(
-        Photo.id == photo_id,
-        Trip.user_id == user_id,
-    ).first()
+    photo = get_owned_photo(db, photo_id, user_id)
     if not photo:
         raise HTTPException(status_code=404, detail="照片不存在")
 
@@ -172,4 +248,6 @@ def list_photos(
     if not location:
         raise HTTPException(status_code=404, detail="地点不存在")
 
-    return [_photo_response(p) for p in location.photos]
+    user = db.query(User).filter(User.id == user_id).first()
+    auth_ver = user.auth_version if user else 1
+    return [photo_to_response(p, user_id=user_id, auth_version=auth_ver) for p in location.photos]

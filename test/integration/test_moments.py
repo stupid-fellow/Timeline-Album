@@ -1,0 +1,315 @@
+"""集成测试 — 时光主轴节点（Moments）、EXIF 预检、2GB 流式视频签名播放与注册开关。"""
+from datetime import datetime
+from io import BytesIO
+from unittest.mock import AsyncMock
+
+import pytest
+from PIL import ExifTags, Image
+
+from app.core.config import settings
+from ..password_fixtures import PW_A, PW_B
+
+
+def _make_exif_jpeg(dt_str: str = "2026:06:15 18:30:00", lat: float = 30.259, lng: float = 120.148) -> bytes:
+    img = Image.new("RGB", (120, 90), color=(30, 90, 70))
+    exif = Image.Exif()
+    exif[ExifTags.Base.DateTimeOriginal] = dt_str
+    exif.get_ifd(ExifTags.IFD.Exif)[ExifTags.Base.DateTimeOriginal] = dt_str
+
+    def _to_dms(val: float):
+        v = abs(val)
+        d = int(v)
+        m_f = (v - d) * 60
+        m = int(m_f)
+        s = round((m_f - m) * 60, 4)
+        return (float(d), float(m), s)
+
+    gps_ifd = exif.get_ifd(ExifTags.IFD.GPSInfo)
+    gps_ifd[1] = "N" if lat >= 0 else "S"
+    gps_ifd[2] = _to_dms(lat)
+    gps_ifd[3] = "E" if lng >= 0 else "W"
+    gps_ifd[4] = _to_dms(lng)
+    buf = BytesIO()
+    img.save(buf, format="JPEG", exif=exif)
+    return buf.getvalue()
+
+
+def _make_fake_mp4(size: int = 256) -> bytes:
+    head = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+    return head + b"A" * max(0, size - len(head))
+
+
+@pytest.mark.integration
+class TestMomentsApi:
+    def test_moment_crud_and_chronological_ordering(self, client, auth_headers):
+        m1 = client.post(
+            "/api/moments",
+            json={
+                "happened_at": "2025-11-01T10:00:00Z",
+                "location_name": "成都 · 宽窄巷子",
+                "address": "四川省成都市青羊区宽窄巷子",
+                "city": "成都市",
+                "province": "四川省",
+                "latitude": 30.663,
+                "longitude": 104.053,
+                "note": "喝茶",
+            },
+            headers=auth_headers,
+        )
+        assert m1.status_code == 201, m1.text
+
+        m2 = client.post(
+            "/api/moments",
+            json={
+                "happened_at": "2026-08-20T18:30:00Z",
+                "location_name": "杭州 · 西湖断桥",
+                "city": "杭州市",
+                "latitude": 30.259,
+                "longitude": 120.148,
+                "note": "傍晚散步",
+            },
+            headers=auth_headers,
+        )
+        assert m2.status_code == 201
+
+        # 无坐标纯文字地点节点
+        m3 = client.post(
+            "/api/moments",
+            json={
+                "happened_at": "2026-05-01T08:00:00Z",
+                "location_name": "家里阳台",
+                "note": "早安咖啡",
+            },
+            headers=auth_headers,
+        )
+        assert m3.status_code == 201
+        assert m3.json()["latitude"] is None
+
+        lst = client.get("/api/moments", headers=auth_headers)
+        assert lst.status_code == 200
+        data = lst.json()
+        assert data["total"] == 3
+        assert [item["location_name"] for item in data["items"]] == [
+            "杭州 · 西湖断桥",
+            "家里阳台",
+            "成都 · 宽窄巷子",
+        ]
+        assert data["years"] == [2026, 2025]
+        assert len(data["recent_locations"]) >= 2
+
+        # 筛选 year + q + has_location
+        by_year = client.get("/api/moments?year=2026&has_location=true", headers=auth_headers).json()
+        assert [i["location_name"] for i in by_year["items"]] == ["杭州 · 西湖断桥"]
+        by_q = client.get("/api/moments?q=咖啡", headers=auth_headers).json()
+        assert [i["location_name"] for i in by_q["items"]] == ["家里阳台"]
+
+        # 编辑与删除
+        mid = m3.json()["id"]
+        patched = client.patch(
+            f"/api/moments/{mid}",
+            json={"location_name": "书房窗边", "note": "已修改"},
+            headers=auth_headers,
+        )
+        assert patched.status_code == 200
+        assert patched.json()["location_name"] == "书房窗边"
+
+        deleted = client.delete(f"/api/moments/{mid}", headers=auth_headers)
+        assert deleted.status_code == 200
+        assert client.get("/api/moments", headers=auth_headers).json()["total"] == 2
+
+    def test_inspect_exif_returns_datetime_and_geocode_without_saving_file(
+        self, client, auth_headers, upload_dir, monkeypatch
+    ):
+        from app.utils import geocoding
+
+        monkeypatch.setattr(
+            geocoding,
+            "reverse_geocode",
+            AsyncMock(
+                return_value=geocoding.GeocodeResult(
+                    location_name="西湖断桥",
+                    address="浙江省杭州市西湖区断桥残雪",
+                    city="杭州市",
+                    province="浙江省",
+                )
+            ),
+        )
+        raw = _make_exif_jpeg()
+        resp = client.post(
+            "/api/moments/inspect-exif",
+            files={"file": ("westlake.jpg", raw, "image/jpeg")},
+            headers=auth_headers,
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["taken_at"].startswith("2026-06-15T18:30:00")
+        assert abs(body["latitude"] - 30.259) < 1e-3
+        assert body["geocode"]["location_name"] == "西湖断桥"
+        assert list(upload_dir.iterdir()) == []
+
+    def test_upload_image_and_video_and_delete_cleans_disk(
+        self, client, auth_headers, test_image_bytes, upload_dir, monkeypatch
+    ):
+        from app.utils import video as video_module
+
+        monkeypatch.setattr(video_module.shutil, "which", lambda _cmd: None)
+
+        m = client.post(
+            "/api/moments",
+            json={"happened_at": "2026-09-01T12:00:00Z", "location_name": "测试点"},
+            headers=auth_headers,
+        ).json()
+        mid = m["id"]
+
+        img_resp = client.post(
+            f"/api/moments/{mid}/photos",
+            files={"file": ("shot.jpg", test_image_bytes, "image/jpeg")},
+            headers=auth_headers,
+        )
+        assert img_resp.status_code == 201, img_resp.text
+        img_data = img_resp.json()
+        assert img_data["media_type"] == "image"
+        assert img_data["has_thumbnail"] is True
+
+        vid_bytes = _make_fake_mp4(512)
+        vid_resp = client.post(
+            f"/api/moments/{mid}/photos",
+            files={"file": ("clip.mp4", vid_bytes, "video/mp4")},
+            headers=auth_headers,
+        )
+        assert vid_resp.status_code == 201, vid_resp.text
+        vid_data = vid_resp.json()
+        assert vid_data["media_type"] == "video"
+        assert vid_data["has_thumbnail"] is False
+        assert vid_data["stream_url"] and "/stream?token=" in vid_data["stream_url"]
+
+        # 原图/缩略图读取
+        assert client.get(img_data["original_url"], headers=auth_headers).status_code == 200
+        assert client.get(img_data["thumbnail_url"], headers=auth_headers).status_code == 200
+        # 无缩略图视频返回 404 而非 500
+        assert client.get(vid_data["thumbnail_url"], headers=auth_headers).status_code == 404
+
+        # 媒体筛选
+        only_vid = client.get("/api/moments?media_type=video", headers=auth_headers).json()
+        assert only_vid["total"] == 1
+
+        # 删除整个节点：磁盘所有文件一并清除
+        del_resp = client.delete(f"/api/moments/{mid}", headers=auth_headers)
+        assert del_resp.status_code == 200
+        remaining_files = [p for p in upload_dir.rglob("*") if p.is_file()]
+        assert remaining_files == []
+
+    def test_video_stream_token_range_206_and_revocation_on_password_change(
+        self, client, auth_headers, upload_dir, monkeypatch
+    ):
+        from app.utils import video as video_module
+
+        monkeypatch.setattr(video_module.shutil, "which", lambda _cmd: None)
+        mid = client.post(
+            "/api/moments",
+            json={"happened_at": "2026-09-02T12:00:00Z", "location_name": "海边"},
+            headers=auth_headers,
+        ).json()["id"]
+
+        vid_bytes = _make_fake_mp4(200)
+        vid = client.post(
+            f"/api/moments/{mid}/photos",
+            files={"file": ("sea.mp4", vid_bytes, "video/mp4")},
+            headers=auth_headers,
+        ).json()
+
+        stream_url = vid["stream_url"]
+        # 无需 Authorization 头即可带签名 token 走 206 流式播放
+        r206 = client.get(stream_url, headers={"Range": "bytes=0-15"})
+        assert r206.status_code == 206
+        assert r206.headers["content-range"] == f"bytes 0-15/{len(vid_bytes)}"
+        assert r206.content == vid_bytes[:16]
+        assert r206.headers.get("referrer-policy") == "no-referrer"
+
+        # 篡改 token 必须 401
+        assert client.get(stream_url + "tampered").status_code == 401
+
+        # 修改密码后旧 stream_url 立即失效（auth_version 递增）
+        chg = client.post(
+            "/api/auth/change-password",
+            json={"current_password": PW_A, "new_password": PW_B, "confirm_password": PW_B},
+            headers=auth_headers,
+        )
+        assert chg.status_code == 200
+        assert client.get(stream_url).status_code == 401
+
+    def test_moment_cross_user_isolation(self, client, auth_headers, auth_headers_user_b, test_image_bytes, upload_dir):
+        mid = client.post(
+            "/api/moments",
+            json={"happened_at": "2026-09-03T10:00:00Z", "location_name": "私密地点"},
+            headers=auth_headers,
+        ).json()["id"]
+        pid = client.post(
+            f"/api/moments/{mid}/photos",
+            files={"file": ("secret.jpg", test_image_bytes, "image/jpeg")},
+            headers=auth_headers,
+        ).json()["id"]
+
+        assert client.get("/api/moments", headers=auth_headers_user_b).json()["total"] == 0
+        assert client.patch(f"/api/moments/{mid}", json={"note": "hack"}, headers=auth_headers_user_b).status_code == 404
+        assert client.delete(f"/api/moments/{mid}", headers=auth_headers_user_b).status_code == 404
+        assert client.delete(f"/api/moments/{mid}/photos/{pid}", headers=auth_headers_user_b).status_code == 404
+        assert client.get(f"/api/photos/{pid}/original", headers=auth_headers_user_b).status_code == 404
+
+    def test_upload_video_auto_fill_moment(self, client, auth_headers, upload_dir, monkeypatch):
+        from app.utils import geocoding, video as video_module
+
+        monkeypatch.setattr(
+            video_module,
+            "_probe_video_metadata",
+            lambda _p: (15.5, datetime(2026, 7, 4, 9, 15, 0), 31.2304, 121.4737),
+        )
+        monkeypatch.setattr(video_module, "_extract_video_thumbnail", lambda *_a: False)
+        monkeypatch.setattr(
+            geocoding,
+            "reverse_geocode",
+            AsyncMock(
+                return_value=geocoding.GeocodeResult(
+                    location_name="人民广场",
+                    address="上海市黄浦区人民广场",
+                    city="上海市",
+                    province="上海市",
+                )
+            ),
+        )
+
+        mid = client.post(
+            "/api/moments",
+            json={"happened_at": "2026-12-10T00:00:00Z", "location_name": ""},
+            headers=auth_headers,
+        ).json()["id"]
+
+        resp = client.post(
+            f"/api/moments/{mid}/photos?auto_fill_moment=true",
+            files={"file": ("shanghai.mp4", _make_fake_mp4(128), "video/mp4")},
+            headers=auth_headers,
+        )
+        assert resp.status_code == 201
+        assert resp.json()["duration"] == 15.5
+
+        items = client.get("/api/moments", headers=auth_headers).json()["items"]
+        assert items[0]["location_name"] == "人民广场"
+        assert items[0]["city"] == "上海市"
+        assert abs(items[0]["latitude"] - 31.2304) < 1e-4
+
+    def test_registration_disabled_returns_403(self, client, monkeypatch):
+        monkeypatch.setattr(settings, "ALLOW_REGISTRATION", False)
+
+        status_resp = client.get("/api/auth/registration-status")
+        assert status_resp.status_code == 200
+        assert status_resp.json() == {"allow_registration": False}
+
+        cfg_resp = client.get("/api/config")
+        assert cfg_resp.status_code == 200
+        assert cfg_resp.json()["allow_registration"] is False
+
+        reg_resp = client.post(
+            "/api/auth/register",
+            json={"username": "blocked_user", "password": PW_A},
+        )
+        assert reg_resp.status_code == 403

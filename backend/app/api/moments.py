@@ -1,0 +1,453 @@
+"""时光主轴（Moments）CRUD、图片 EXIF 预检与 2GB 流式图片/视频上传接口。"""
+import asyncio
+from datetime import datetime, timezone
+import logging
+import mimetypes
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from sqlalchemy import extract, or_
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session, selectinload
+
+from app.api.photos import photo_to_response
+from app.core.config import settings
+from app.core.database import get_db
+from app.core.security import get_current_user_id
+from app.models.moment import Moment
+from app.models.photo import Photo
+from app.models.user import User
+from app.schemas.moment import (
+    ExifInspectResponse,
+    GeocodeInfo,
+    MomentCreate,
+    MomentListResponse,
+    MomentResponse,
+    MomentUpdate,
+    RecentLocationResponse,
+)
+from app.schemas.photo import PhotoResponse
+from app.utils.escape import escape_like
+from app.utils.exif import extract_photo_exif
+from app.utils import geocoding
+from app.utils.image import delete_image_files, save_image, validate_image
+from app.utils.upload import UploadSizeExceeded, read_upload_limited_sync
+from app.utils import video as video_utils
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/api/moments", tags=["时光主轴"])
+
+
+def _iso_utc(dt: datetime) -> str:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc).isoformat()
+    return dt.astimezone(timezone.utc).isoformat()
+
+
+def _moment_to_response(moment: Moment, user_id: int, auth_version: int) -> MomentResponse:
+    return MomentResponse(
+        id=moment.id,
+        happened_at=_iso_utc(moment.happened_at),
+        location_name=moment.location_name or "",
+        address=moment.address or "",
+        city=moment.city or "",
+        province=moment.province or "",
+        latitude=moment.latitude,
+        longitude=moment.longitude,
+        note=moment.note,
+        created_at=_iso_utc(moment.created_at),
+        updated_at=_iso_utc(moment.updated_at),
+        photos=[
+            photo_to_response(p, user_id=user_id, auth_version=auth_version)
+            for p in moment.photos
+        ],
+    )
+
+
+def _get_user_auth_version(db: Session, user_id: int) -> int:
+    user = db.query(User).filter(User.id == user_id).first()
+    return user.auth_version if user else 1
+
+
+def _run_reverse_geocode_sync(lat: float, lng: float):
+    try:
+        return asyncio.run(geocoding.reverse_geocode(lat, lng))
+    except Exception as exc:
+        logger.info("同步线程逆地理编码失败（已降级）: %s", exc)
+        return None
+
+
+@router.post("/inspect-exif", response_model=ExifInspectResponse)
+async def inspect_exif(
+    file: UploadFile = File(...),
+    _user_id: int = Depends(get_current_user_id),
+):
+    """快速预检单张图片 EXIF 时间与 GPS 坐标（不落盘），仅用于图片，防止 2GB 视频重复上传。"""
+    try:
+        file_bytes = read_upload_limited_sync(file, settings.MAX_MOMENT_IMAGE_SIZE)
+    except UploadSizeExceeded:
+        max_mb = settings.MAX_MOMENT_IMAGE_SIZE // (1024 * 1024)
+        raise HTTPException(status_code=400, detail=f"图片大小超过 {max_mb}MB 限制")
+
+    if not validate_image(file_bytes):
+        raise HTTPException(status_code=400, detail="不是合法的图片文件")
+
+    meta = extract_photo_exif(file_bytes)
+    geo_info = None
+    if meta.latitude is not None and meta.longitude is not None:
+        geo = await geocoding.reverse_geocode(meta.latitude, meta.longitude)
+        if geo is not None:
+            geo_info = GeocodeInfo(
+                location_name=geo.location_name,
+                address=geo.address,
+                city=geo.city,
+                province=geo.province,
+            )
+
+    return ExifInspectResponse(
+        taken_at=meta.taken_at.isoformat() if meta.taken_at else None,
+        latitude=meta.latitude,
+        longitude=meta.longitude,
+        geocode=geo_info,
+    )
+
+
+@router.get("", response_model=MomentListResponse)
+def list_moments(
+    q: str = Query(default="", max_length=100),
+    year: int | None = Query(default=None, ge=1900, le=2200),
+    month: int | None = Query(default=None, ge=1, le=12),
+    media_type: str = Query(default="all", pattern="^(all|image|video)$"),
+    has_location: bool | None = Query(default=None),
+    limit: int | None = Query(default=None, ge=1, le=2000),
+    offset: int = Query(default=0, ge=0),
+    user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    all_user_moments = (
+        db.query(Moment)
+        .filter(Moment.user_id == user_id)
+        .order_by(Moment.happened_at.desc(), Moment.id.desc())
+        .all()
+    )
+    years = sorted({m.happened_at.year for m in all_user_moments}, reverse=True)
+
+    recent_locations: list[RecentLocationResponse] = []
+    seen_loc: set[tuple[str, str]] = set()
+    for m in all_user_moments:
+        loc_name = (m.location_name or "").strip()
+        if not loc_name:
+            continue
+        key = (loc_name, (m.address or "").strip())
+        if key in seen_loc:
+            continue
+        seen_loc.add(key)
+        recent_locations.append(
+            RecentLocationResponse(
+                location_name=loc_name,
+                address=m.address or "",
+                city=m.city or "",
+                province=m.province or "",
+                latitude=m.latitude,
+                longitude=m.longitude,
+            )
+        )
+        if len(recent_locations) >= 12:
+            break
+
+    query = (
+        db.query(Moment)
+        .options(selectinload(Moment.photos))
+        .filter(Moment.user_id == user_id)
+    )
+    keyword = q.strip()
+    if keyword:
+        pattern = f"%{escape_like(keyword)}%"
+        query = query.filter(
+            or_(
+                Moment.location_name.ilike(pattern, escape="\\"),
+                Moment.address.ilike(pattern, escape="\\"),
+                Moment.city.ilike(pattern, escape="\\"),
+                Moment.province.ilike(pattern, escape="\\"),
+                Moment.note.ilike(pattern, escape="\\"),
+            )
+        )
+    if year is not None:
+        query = query.filter(extract("year", Moment.happened_at) == year)
+    if month is not None:
+        query = query.filter(extract("month", Moment.happened_at) == month)
+    if has_location is True:
+        query = query.filter(Moment.latitude.is_not(None), Moment.longitude.is_not(None))
+    elif has_location is False:
+        query = query.filter(or_(Moment.latitude.is_(None), Moment.longitude.is_(None)))
+    if media_type in ("image", "video"):
+        query = query.filter(Moment.photos.any(Photo.media_type == media_type))
+
+    query = query.order_by(Moment.happened_at.desc(), Moment.id.desc())
+    total = query.count()
+    if offset:
+        query = query.offset(offset)
+    if limit is not None:
+        query = query.limit(limit)
+    moments = query.all()
+
+    auth_ver = _get_user_auth_version(db, user_id)
+    return MomentListResponse(
+        items=[_moment_to_response(m, user_id=user_id, auth_version=auth_ver) for m in moments],
+        total=total,
+        years=years,
+        recent_locations=recent_locations,
+    )
+
+
+@router.post("", response_model=MomentResponse, status_code=201)
+def create_moment(
+    payload: MomentCreate,
+    user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    moment = Moment(
+        user_id=user_id,
+        happened_at=payload.happened_at,
+        location_name=payload.location_name.strip(),
+        address=payload.address.strip(),
+        city=payload.city.strip(),
+        province=payload.province.strip(),
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+        note=payload.note.strip() if payload.note else None,
+    )
+    db.add(moment)
+    db.commit()
+    db.refresh(moment)
+    auth_ver = _get_user_auth_version(db, user_id)
+    return _moment_to_response(moment, user_id=user_id, auth_version=auth_ver)
+
+
+@router.patch("/{moment_id}", response_model=MomentResponse)
+def update_moment(
+    moment_id: int,
+    payload: MomentUpdate,
+    user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    moment = (
+        db.query(Moment)
+        .options(selectinload(Moment.photos))
+        .filter(Moment.id == moment_id, Moment.user_id == user_id)
+        .first()
+    )
+    if not moment:
+        raise HTTPException(status_code=404, detail="时光节点不存在")
+
+    if payload.happened_at is not None:
+        moment.happened_at = payload.happened_at
+    if payload.location_name is not None:
+        moment.location_name = payload.location_name.strip()
+    if payload.address is not None:
+        moment.address = payload.address.strip()
+    if payload.city is not None:
+        moment.city = payload.city.strip()
+    if payload.province is not None:
+        moment.province = payload.province.strip()
+    if payload.note is not None:
+        moment.note = payload.note.strip() or None
+
+    if payload.clear_coordinates:
+        moment.latitude = None
+        moment.longitude = None
+    elif payload.latitude is not None or payload.longitude is not None:
+        if payload.latitude is None or payload.longitude is None:
+            raise HTTPException(status_code=422, detail="经纬度必须成对提供")
+        if abs(payload.latitude) < 1e-6 and abs(payload.longitude) < 1e-6:
+            moment.latitude = None
+            moment.longitude = None
+        else:
+            moment.latitude = payload.latitude
+            moment.longitude = payload.longitude
+
+    db.commit()
+    db.refresh(moment)
+    auth_ver = _get_user_auth_version(db, user_id)
+    return _moment_to_response(moment, user_id=user_id, auth_version=auth_ver)
+
+
+@router.delete("/{moment_id}")
+def delete_moment(
+    moment_id: int,
+    user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    moment = (
+        db.query(Moment)
+        .options(selectinload(Moment.photos))
+        .filter(Moment.id == moment_id, Moment.user_id == user_id)
+        .first()
+    )
+    if not moment:
+        raise HTTPException(status_code=404, detail="时光节点不存在")
+
+    file_pairs = [(p.original_path, p.thumbnail_path) for p in moment.photos]
+    db.delete(moment)
+    db.commit()
+
+    for orig, thumb in file_pairs:
+        try:
+            delete_image_files(orig, thumb)
+        except Exception as exc:
+            logger.warning("删除节点媒体文件失败: %s, %s, 错误: %s", orig, thumb, exc)
+    return {"message": "删除成功"}
+
+
+@router.post("/{moment_id}/photos", response_model=PhotoResponse, status_code=201)
+def upload_moment_media(
+    moment_id: int,
+    auto_fill_moment: bool = Query(default=False),
+    file: UploadFile = File(...),
+    user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    """单文件上传图片（≤20MB）或视频（≤2GB，流式落盘）到指定时光节点。"""
+    moment = (
+        db.query(Moment)
+        .filter(Moment.id == moment_id, Moment.user_id == user_id)
+        .first()
+    )
+    if not moment:
+        raise HTTPException(status_code=404, detail="时光节点不存在")
+
+    filename = (file.filename or "media.jpg")[:255]
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    is_video = ext in settings.ALLOWED_VIDEO_EXTENSIONS
+    is_image = ext in settings.ALLOWED_EXTENSIONS
+    if not is_video and not is_image:
+        allowed = ", ".join(sorted(settings.ALLOWED_EXTENSIONS | settings.ALLOWED_VIDEO_EXTENSIONS))
+        raise HTTPException(status_code=400, detail=f"不支持的文件格式: {ext or '未知'}，支持: {allowed}")
+
+    current_count = db.query(Photo).filter(Photo.moment_id == moment_id).count()
+
+    if is_video:
+        try:
+            saved = video_utils.save_video_stream(
+                file.file,
+                filename,
+                max_bytes=settings.MAX_VIDEO_FILE_SIZE,
+            )
+        except UploadSizeExceeded:
+            max_gb = round(settings.MAX_VIDEO_FILE_SIZE / (1024 * 1024 * 1024), 2)
+            raise HTTPException(status_code=400, detail=f"视频文件大小超过 {max_gb}GB 限制")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+        photo = Photo(
+            location_id=None,
+            moment_id=moment_id,
+            original_path=saved.original_path,
+            thumbnail_path=saved.thumbnail_path,
+            file_name=filename,
+            file_size=saved.file_size,
+            media_type="video",
+            mime_type=saved.mime_type,
+            duration=saved.duration,
+            taken_at=saved.taken_at,
+            latitude=saved.latitude,
+            longitude=saved.longitude,
+            sort_order=current_count,
+        )
+        orig_path, thumb_path = saved.original_path, saved.thumbnail_path
+        detected_dt, detected_lat, detected_lng = saved.taken_at, saved.latitude, saved.longitude
+    else:
+        try:
+            file_bytes = read_upload_limited_sync(file, settings.MAX_MOMENT_IMAGE_SIZE)
+        except UploadSizeExceeded:
+            max_mb = settings.MAX_MOMENT_IMAGE_SIZE // (1024 * 1024)
+            raise HTTPException(status_code=400, detail=f"图片大小超过 {max_mb}MB 限制")
+
+        if not validate_image(file_bytes):
+            raise HTTPException(status_code=400, detail="不是合法的图片文件")
+
+        exif_meta = extract_photo_exif(file_bytes)
+        try:
+            paths = save_image(file_bytes, filename, max_size=settings.MAX_MOMENT_IMAGE_SIZE)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+        mime_type = mimetypes.guess_type(filename)[0] or "image/jpeg"
+        photo = Photo(
+            location_id=None,
+            moment_id=moment_id,
+            original_path=paths["original_path"],
+            thumbnail_path=paths["thumbnail_path"],
+            file_name=filename,
+            file_size=len(file_bytes),
+            media_type="image",
+            mime_type=mime_type,
+            taken_at=exif_meta.taken_at,
+            latitude=exif_meta.latitude,
+            longitude=exif_meta.longitude,
+            sort_order=current_count,
+        )
+        orig_path, thumb_path = paths["original_path"], paths["thumbnail_path"]
+        detected_dt, detected_lat, detected_lng = exif_meta.taken_at, exif_meta.latitude, exif_meta.longitude
+
+    # 当用户仅上传视频（跳过前端预检避免 2GB 传两遍）且节点未手填地点/坐标时，自动补全时空信息
+    if auto_fill_moment:
+        if detected_dt is not None and not moment.location_name and moment.latitude is None:
+            moment.happened_at = detected_dt
+        if detected_lat is not None and detected_lng is not None and moment.latitude is None:
+            moment.latitude = detected_lat
+            moment.longitude = detected_lng
+            if not moment.location_name:
+                geo = _run_reverse_geocode_sync(detected_lat, detected_lng)
+                if geo is not None:
+                    moment.location_name = geo.location_name
+                    moment.address = geo.address
+                    moment.city = geo.city
+                    moment.province = geo.province
+
+    db.add(photo)
+    try:
+        db.flush()
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        try:
+            delete_image_files(orig_path, thumb_path)
+        except Exception as cleanup_error:
+            logger.warning("回滚后清理媒体文件失败: %s, %s, 错误: %s", orig_path, thumb_path, cleanup_error)
+        logger.exception("节点媒体入库失败")
+        raise HTTPException(status_code=500, detail="媒体保存失败，请稍后重试")
+
+    db.refresh(photo)
+    auth_ver = _get_user_auth_version(db, user_id)
+    return photo_to_response(photo, user_id=user_id, auth_version=auth_ver)
+
+
+@router.delete("/{moment_id}/photos/{photo_id}")
+def delete_moment_media(
+    moment_id: int,
+    photo_id: int,
+    user_id: int = Depends(get_current_user_id),
+    db: Session = Depends(get_db),
+):
+    photo = (
+        db.query(Photo)
+        .join(Moment, Photo.moment_id == Moment.id)
+        .filter(
+            Photo.id == photo_id,
+            Photo.moment_id == moment_id,
+            Moment.user_id == user_id,
+        )
+        .first()
+    )
+    if not photo:
+        raise HTTPException(status_code=404, detail="媒体不存在")
+
+    orig_path, thumb_path = photo.original_path, photo.thumbnail_path
+    db.delete(photo)
+    db.commit()
+    try:
+        delete_image_files(orig_path, thumb_path)
+    except Exception as exc:
+        logger.warning("删除节点媒体文件失败: %s, %s, 错误: %s", orig_path, thumb_path, exc)
+    return {"message": "删除成功"}

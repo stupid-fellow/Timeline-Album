@@ -52,6 +52,37 @@ def create_access_token(user_id: int, auth_version: int = 1) -> str:
     return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 
 
+def create_media_stream_token(photo_id: int, user_id: int, auth_version: int = 1) -> str:
+    expire = datetime.now(timezone.utc) + timedelta(seconds=settings.STREAM_TOKEN_EXPIRE_SECONDS)
+    payload = {
+        "purpose": "media_stream",
+        "pid": photo_id,
+        "sub": str(user_id),
+        "ver": auth_version,
+        "exp": expire,
+    }
+    return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
+
+
+def verify_media_stream_token(token: str, expected_photo_id: int, db: Session) -> int | None:
+    if not token:
+        return None
+    try:
+        payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
+        if payload.get("purpose") != "media_stream":
+            return None
+        if int(payload.get("pid", -1)) != expected_photo_id:
+            return None
+        user_id = int(payload.get("sub"))
+        token_auth_version = int(payload.get("ver", 1))
+    except (jwt.InvalidTokenError, ValueError, TypeError):
+        return None
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user or token_auth_version != user.auth_version:
+        return None
+    return user_id
+
+
 def get_current_user_id(
     credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
     db: Session = Depends(get_db),
@@ -59,6 +90,8 @@ def get_current_user_id(
     token = credentials.credentials
     try:
         payload = jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
+        if payload.get("purpose") is not None:
+            raise ValueError("unexpected token purpose")
         user_id = int(payload.get("sub"))
         token_auth_version = int(payload.get("ver", 1))
     except (jwt.InvalidTokenError, ValueError):
