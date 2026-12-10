@@ -918,3 +918,72 @@ class TestWebDavSyncApi:
         assert res.json()["uploaded_files"] == 1
         video_remote = "/dav/时光相册/photos/2025-06-02_四川-南充/20250602_230223_380.mp4"
         assert fake.put_counts[video_remote] == 1
+
+    def test_changing_server_url_to_same_remote_reuses_remote_manifest_and_skips_uploaded(
+        self, client, auth_headers, test_image_bytes, monkeypatch
+    ):
+        """公网地址切到同一台 Alist 的内网地址时，虽然本地清单重置，但应自动读取远端 data/sync_manifest.json 跳过已传文件。"""
+        from app.api import webdav as webdav_api
+
+        fake = FakeWebDavServer(username="davuser", password="davpass")
+        monkeypatch.setattr(webdav_api, "_client_factory", fake.make_client_factory())
+
+        # 1. 先用公网地址完成一次同步
+        client.put(
+            "/api/webdav/config",
+            json={
+                "enabled": True,
+                "server_url": "https://public.example.com:16666/dav/",
+                "username": "davuser",
+                "password": "davpass",
+                "remote_path": "/时光相册",
+                "auto_sync_interval_minutes": 60,
+                "sync_on_change": True,
+                "sync_media": True,
+                "sync_delete": False,
+            },
+            headers=auth_headers,
+        )
+        mid = client.post(
+            "/api/moments",
+            json={"happened_at": "2026-12-10T09:00:00Z", "location_name": "重庆"},
+            headers=auth_headers,
+        ).json()["id"]
+        client.post(
+            f"/api/moments/{mid}/photos",
+            files={"file": ("cq1.jpg", test_image_bytes, "image/jpeg")},
+            headers=auth_headers,
+        )
+        s1 = client.post("/api/webdav/sync", headers=auth_headers)
+        assert s1.status_code == 200
+        assert s1.json()["uploaded_files"] == 2
+
+        # 2. 把服务器地址改成同一台 Alist 的内网地址（触发本地 manifest 重置），再新增 1 张照片
+        client.put(
+            "/api/webdav/config",
+            json={
+                "enabled": True,
+                "server_url": "http://192.168.1.10:5244/dav/",
+                "username": "davuser",
+                "password": "",
+                "remote_path": "/时光相册",
+                "auto_sync_interval_minutes": 60,
+                "sync_on_change": True,
+                "sync_media": True,
+                "sync_delete": False,
+            },
+            headers=auth_headers,
+        )
+        client.post(
+            f"/api/moments/{mid}/photos",
+            files={"file": ("cq2.jpg", test_image_bytes, "image/jpeg")},
+            headers=auth_headers,
+        )
+
+        # 3. 再次同步：应复用远端 sync_manifest.json 跳过前 2 个文件，只传新增的 2 个文件
+        s2 = client.post("/api/webdav/sync", headers=auth_headers)
+        assert s2.status_code == 200
+        d2 = s2.json()
+        assert d2["status"] == "success"
+        assert d2["skipped_files"] == 2
+        assert d2["uploaded_files"] == 2

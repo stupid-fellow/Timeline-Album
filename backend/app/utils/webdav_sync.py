@@ -914,6 +914,25 @@ async def sync_user_to_webdav(
             ) as client:
                 await client.ensure_dir("data")
 
+                # 切换公网/内网地址、重装容器等场景会导致本地清单重置或不全；
+                # 同步前先拉取远端已有 data/sync_manifest.json 合并到待跳过清单，避免重复上传几百张已同步照片
+                if config.sync_media:
+                    try:
+                        raw_remote_manifest = await client.get_bytes(MANIFEST_REL_PATH)
+                        if raw_remote_manifest:
+                            remote_manifest = json.loads(raw_remote_manifest.decode("utf-8"))
+                            if isinstance(remote_manifest, dict):
+                                for rel, meta in remote_manifest.items():
+                                    if (
+                                        rel in local_rel_set
+                                        and rel not in prev_manifest
+                                        and isinstance(meta, dict)
+                                    ):
+                                        prev_manifest[rel] = meta
+                                        new_manifest[rel] = meta
+                    except Exception:
+                        pass
+
                 if config.sync_media:
                     for remote_rel, local_path, size in ordered_media:
                         if active_cancel.is_set():
