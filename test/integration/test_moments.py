@@ -428,3 +428,39 @@ class TestMomentsApi:
         # 按旅行标题关键字也能搜到
         by_trip = client.get("/api/moments?q=北京三日游", headers=auth_headers).json()
         assert by_trip["total"] == 2
+
+    def test_unlimited_media_upload_defaults(
+        self, client, auth_headers, test_image_bytes, upload_dir, monkeypatch
+    ):
+        """默认取消图片与视频大小限制：/api/config 返回 0，且媒体上传不拦截超大尺寸。"""
+        from app.utils import video as video_module
+
+        cfg = client.get("/api/config").json()
+        assert cfg["max_image_size"] == 0
+        assert cfg["max_video_size"] == 0
+
+        monkeypatch.setattr(video_module.shutil, "which", lambda _cmd: None)
+        mid = client.post(
+            "/api/moments",
+            json={"happened_at": "2026-10-01T10:00:00Z", "location_name": "托斯卡纳"},
+            headers=auth_headers,
+        ).json()["id"]
+
+        # 流式视频保存函数在 max_bytes=0 时不设上限
+        vid_resp = client.post(
+            f"/api/moments/{mid}/photos",
+            files={"file": ("travel_4k.mp4", _make_fake_mp4(512), "video/mp4")},
+            headers=auth_headers,
+        )
+        assert vid_resp.status_code == 201
+        assert vid_resp.json()["media_type"] == "video"
+
+        # 超过旧 20MB 上限的图片也可直接上传成功
+        padded_jpg = test_image_bytes + b"\x00" * (21 * 1024 * 1024)
+        img_resp = client.post(
+            f"/api/moments/{mid}/photos",
+            files={"file": ("panorama.jpg", padded_jpg, "image/jpeg")},
+            headers=auth_headers,
+        )
+        assert img_resp.status_code == 201
+        assert img_resp.json()["file_size"] == len(padded_jpg)

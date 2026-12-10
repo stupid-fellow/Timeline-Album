@@ -46,8 +46,8 @@ class TestUploadPhoto:
         """TC-PHOTO-002: 文件过大。"""
         from app.core.config import settings
 
-        # I-23 起整个请求体有 12MB 硬上限（对齐 nginx），这里抬高中间件上限，
-        # 让 48MB 的 BMP 走端点的 10MB 友好文案路径
+        # 默认不限制文件大小（MAX_FILE_SIZE=0）；显式配置上限时仍应按上限拦截并返回 400
+        monkeypatch.setattr(settings, "MAX_FILE_SIZE", 10 * 1024 * 1024)
         monkeypatch.setattr(settings, "MAX_REQUEST_BODY_SIZE", 64 * 1024 * 1024)
         _, loc_id = self._create_trip_with_location(client, auth_headers, sample_trip_data)
 
@@ -172,6 +172,50 @@ class TestUploadPhoto:
         assert resp.status_code == 400
         assert requested_sizes
         assert all(0 < size <= 33 for size in requested_sizes)
+
+    def test_upload_unlimited_default_accepts_large_photo_and_video(
+        self, client, auth_headers, sample_trip_data, test_image_bytes, upload_dir, monkeypatch
+    ):
+        """默认取消图片和视频大小限制，且旅行地点也支持上传视频并安全排除无缩略图视频作为封面。"""
+        from app.core.config import settings
+        from app.utils import video as video_module
+
+        assert settings.MAX_FILE_SIZE == 0
+        assert settings.MAX_VIDEO_FILE_SIZE == 0
+
+        trip_id, loc_id = self._create_trip_with_location(client, auth_headers, sample_trip_data)
+
+        # 1. 上传视频到旅行地点（无 ffmpeg 时不生成缩略图，但应带 stream_url 且不破坏旅行封面）
+        monkeypatch.setattr(video_module.shutil, "which", lambda _cmd: None)
+        mp4_bytes = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"V" * 200
+        vid_resp = client.post(
+            f"/api/photos/upload/{loc_id}",
+            files={"file": ("clip.mp4", mp4_bytes, "video/mp4")},
+            headers=auth_headers,
+        )
+        assert vid_resp.status_code == 201
+        vid_data = vid_resp.json()
+        assert vid_data["media_type"] == "video"
+        assert vid_data["stream_url"]
+        assert vid_data["has_thumbnail"] is False
+
+        # 无缩略图视频不应成为旅行封面
+        trip_after_vid = client.get(f"/api/trips/{trip_id}", headers=auth_headers).json()
+        assert trip_after_vid["cover_photo_id"] is None
+
+        # 2. 上传超过旧 10MB 限制的合法 JPEG（末尾补齐 JPEG 注释块）应直接成功
+        padded_jpg = test_image_bytes + b"\x00" * (11 * 1024 * 1024)
+        big_resp = client.post(
+            f"/api/photos/upload/{loc_id}",
+            files={"file": ("big_camera.jpg", padded_jpg, "image/jpeg")},
+            headers=auth_headers,
+        )
+        assert big_resp.status_code == 201
+        assert big_resp.json()["file_size"] == len(padded_jpg)
+
+        # 有缩略图的图片会正确成为旅行封面
+        trip_after_img = client.get(f"/api/trips/{trip_id}", headers=auth_headers).json()
+        assert trip_after_img["cover_photo_id"] == big_resp.json()["id"]
 
 
 @pytest.mark.integration

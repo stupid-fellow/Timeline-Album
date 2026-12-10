@@ -30,7 +30,7 @@ def cover_photo_ids(db: Session, trip_ids: list[int]) -> dict[int, int]:
     rows = (
         db.query(Location.trip_id, Photo.id)
         .join(Photo, Photo.location_id == Location.id)
-        .filter(Location.trip_id.in_(trip_ids))
+        .filter(Location.trip_id.in_(trip_ids), Photo.thumbnail_path != "")
         .order_by(Location.trip_id.asc(), Location.sort_order.asc(), Photo.id.asc())
         .all()
     )

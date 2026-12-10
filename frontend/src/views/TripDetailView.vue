@@ -18,6 +18,7 @@ import {
   Plus,
   Rank,
   Share,
+  VideoPlay,
 } from '@element-plus/icons-vue'
 import { absoluteUrl, attachmentFilename, downloadBlob } from '../utils/dom'
 import { durationDays as durationDaysBetween } from '../utils/format'
@@ -200,7 +201,17 @@ function bumpPhotoCount(locationId: number, delta: number) {
   if (loc) loc.photo_count = Math.max(0, (loc.photo_count || 0) + delta)
 }
 
-const MAX_UPLOAD_MB = 10
+const ALLOWED_IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp'])
+const ALLOWED_VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', 'm4v'])
+const fileDragOverLocationId = ref<number | null>(null)
+
+function isSupportedMediaFile(file: File): boolean {
+  const ext = file.name.includes('.') ? file.name.split('.').pop()!.toLowerCase() : ''
+  if (ALLOWED_IMAGE_EXTS.has(ext) || ALLOWED_VIDEO_EXTS.has(ext)) return true
+  if (/^image\/(jpeg|png|gif|webp)$/.test(file.type)) return true
+  if (/^video\/(mp4|quicktime|webm|x-m4v)$/.test(file.type)) return true
+  return false
+}
 
 async function handleUpload(locationId: number, file: File) {
   uploadingCount.value = { ...uploadingCount.value, [locationId]: (uploadingCount.value[locationId] ?? 0) + 1 }
@@ -214,7 +225,7 @@ async function handleUpload(locationId: number, file: File) {
     // 刷新接口快照：离线缓存里的旅行数据（photo_count/封面）跟着更新（评审 M-24）
     void getTrip(tripId.value)
   } catch {
-    ElMessage.error('上传照片失败，请稍后重试')
+    ElMessage.error('上传文件失败，请稍后重试')
   } finally {
     const counts = { ...uploadingCount.value, [locationId]: Math.max(0, (uploadingCount.value[locationId] ?? 1) - 1) }
     uploadingCount.value = counts
@@ -226,19 +237,54 @@ async function handleUpload(locationId: number, file: File) {
   }
 }
 
+function validateAndQueueUpload(locationId: number, file: File) {
+  if (!isSupportedMediaFile(file)) {
+    ElMessage.warning('仅支持 JPG / PNG / GIF / WebP 照片或 MP4 / MOV / WebM / M4V 视频')
+    return
+  }
+  void handleUpload(locationId, file)
+}
+
 function beforeUpload(locationId: number) {
   return (file: File) => {
-    // 前端预检（评审 I-18）：类型与大小不等后端或 nginx 拒绝后给泛化提示
-    if (!/^image\/(jpeg|png|gif|webp)$/.test(file.type)) {
-      ElMessage.warning('仅支持 JPG / PNG / GIF / WebP 格式的照片')
-      return false
-    }
-    if (file.size > MAX_UPLOAD_MB * 1024 * 1024) {
-      ElMessage.warning(`照片不能超过 ${MAX_UPLOAD_MB}MB`)
-      return false
-    }
-    handleUpload(locationId, file)
+    validateAndQueueUpload(locationId, file)
     return false
+  }
+}
+
+function isFileDrag(event: DragEvent): boolean {
+  if (dragIndex.value !== null) return false
+  const types = event.dataTransfer?.types
+  if (types && Array.from(types).includes('Files')) return true
+  return Boolean(event.dataTransfer?.files?.length)
+}
+
+function onFileDragOver(locationId: number, event: DragEvent) {
+  if (!isFileDrag(event)) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+  fileDragOverLocationId.value = locationId
+}
+
+function onFileDragLeave(locationId: number, event: DragEvent) {
+  if (dragIndex.value !== null) return
+  const currentTarget = event.currentTarget as HTMLElement | null
+  const related = event.relatedTarget as Node | null
+  if (currentTarget && related && currentTarget.contains(related)) return
+  if (fileDragOverLocationId.value === locationId) {
+    fileDragOverLocationId.value = null
+  }
+}
+
+function onFileDrop(locationId: number, event: DragEvent) {
+  if (dragIndex.value !== null) return
+  event.preventDefault()
+  event.stopPropagation()
+  fileDragOverLocationId.value = null
+  const files = Array.from(event.dataTransfer?.files ?? [])
+  for (const file of files) {
+    validateAndQueueUpload(locationId, file)
   }
 }
 
@@ -534,10 +580,16 @@ defineExpose({ refreshPhotos: loadPhotos })
             @click="openStripViewer(index)"
           >
             <AuthenticatedImage
+              v-if="item.photo.has_thumbnail !== false && item.photo.thumbnail_url"
               :src="item.photo.thumbnail_url"
               :alt="item.photo.file_name"
               loading="lazy"
             />
+            <div v-else class="video-thumb-placeholder">
+              <el-icon aria-hidden="true"><VideoPlay /></el-icon>
+              <span>{{ item.photo.file_name }}</span>
+            </div>
+            <span v-if="item.photo.media_type === 'video'" class="media-video-pill" aria-hidden="true">视频</span>
             <span class="strip-location">{{ item.locationName }}</span>
           </button>
         </div>
@@ -620,8 +672,14 @@ defineExpose({ refreshPhotos: loadPhotos })
                   role="region"
                   :aria-labelledby="`location-toggle-${loc.id}`"
                 >
-                <section class="photos-section" aria-label="照片">
-                  <h3 class="section-label">照片</h3>
+                <section
+                  class="photos-section"
+                  aria-label="照片"
+                  @dragover="onFileDragOver(loc.id, $event)"
+                  @dragleave="onFileDragLeave(loc.id, $event)"
+                  @drop="onFileDrop(loc.id, $event)"
+                >
+                  <h3 class="section-label">照片 / 视频</h3>
                   <div class="photos-grid">
                     <div
                       v-for="(photo, pIndex) in (locationPhotos[loc.id] || [])"
@@ -635,10 +693,16 @@ defineExpose({ refreshPhotos: loadPhotos })
                         @click="openViewer(locationPhotos[loc.id] || [], pIndex)"
                       >
                         <AuthenticatedImage
+                          v-if="photo.has_thumbnail !== false && photo.thumbnail_url"
                           :src="photo.thumbnail_url"
                           :alt="photo.file_name"
                           loading="lazy"
                         />
+                        <div v-else class="video-thumb-placeholder">
+                          <el-icon aria-hidden="true"><VideoPlay /></el-icon>
+                          <span>{{ photo.file_name }}</span>
+                        </div>
+                        <span v-if="photo.media_type === 'video'" class="media-video-pill" aria-hidden="true">视频</span>
                       </button>
                       <div class="photo-overlay">
                         <button
@@ -655,14 +719,27 @@ defineExpose({ refreshPhotos: loadPhotos })
                       :show-file-list="false"
                       :before-upload="beforeUpload(loc.id)"
                       :multiple="true"
-                      accept="image/jpeg,image/png,image/gif,image/webp"
+                      accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/quicktime,video/webm,.m4v"
                       class="upload-card"
                     >
-                      <div class="upload-trigger" :class="{ uploading: (uploadingCount[loc.id] ?? 0) > 0 }">
+                      <div
+                        class="upload-trigger"
+                        :data-testid="`location-dropzone-${loc.id}`"
+                        :class="{
+                          uploading: (uploadingCount[loc.id] ?? 0) > 0,
+                          'is-drag-over': fileDragOverLocationId === loc.id,
+                        }"
+                        @dragover="onFileDragOver(loc.id, $event)"
+                        @dragleave="onFileDragLeave(loc.id, $event)"
+                        @drop="onFileDrop(loc.id, $event)"
+                      >
                         <el-icon v-if="(uploadingCount[loc.id] ?? 0) === 0" aria-hidden="true"><Plus /></el-icon>
                         <span>{{ (uploadingCount[loc.id] ?? 0) > 0
                           ? `上传中 ${uploadProgress[loc.id] ?? 0}%`
-                          : '上传照片' }}</span>
+                          : (fileDragOverLocationId === loc.id ? '松开即可上传' : '点击或拖拽上传') }}</span>
+                        <span v-if="(uploadingCount[loc.id] ?? 0) === 0 && fileDragOverLocationId !== loc.id" class="upload-sub">
+                          支持图片 / 视频 · 不限大小
+                        </span>
                       </div>
                     </el-upload>
                   </div>
@@ -1272,9 +1349,57 @@ defineExpose({ refreshPhotos: loadPhotos })
   transition: color var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out);
 }
 
-.upload-trigger:hover {
+.upload-trigger:hover,
+.upload-trigger.is-drag-over {
   color: var(--color-primary);
   border-color: var(--color-primary);
+  background: var(--color-primary-soft, rgba(45, 90, 61, 0.06));
+}
+
+.upload-trigger.is-drag-over {
+  border-style: solid;
+}
+
+.upload-sub {
+  font-size: 11px;
+  color: var(--color-ink-muted);
+  text-align: center;
+  padding: 0 6px;
+}
+
+.video-thumb-placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px;
+  background: var(--color-surface-alt, #1f2937);
+  color: #f8fafc;
+  font-size: 11px;
+  text-align: center;
+}
+
+.video-thumb-placeholder span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.media-video-pill {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #fff;
+  font-size: 10px;
+  line-height: 1.4;
+  pointer-events: none;
 }
 
 .upload-trigger .el-icon {

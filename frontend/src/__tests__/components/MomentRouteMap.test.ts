@@ -124,33 +124,60 @@ describe('MomentRouteMap', () => {
     for (const k of Object.keys(leafletState.mapHandlers)) delete leafletState.mapHandlers[k]
   })
 
-  it('uses keyless Amap Chinese tiles by default (converting WGS-84 to GCJ-02) and switches to WGS-84 OSM tiles', async () => {
+  it('uses global keyless ArcGIS World Street tiles (WGS-84) by default for overseas & China travel, and converts to GCJ-02 when switching to Amap', async () => {
+    const overseasAndChina: Moment[] = [
+      ...sampleMoments,
+      {
+        id: 4,
+        happened_at: '2026-11-28T09:00:00Z',
+        location_name: '意大利 · 托斯卡纳',
+        address: 'Toscana, Italia',
+        city: 'Firenze',
+        province: 'Toscana',
+        latitude: 43.7711,
+        longitude: 11.2486,
+        note: '海外行程',
+        created_at: '2026-11-28T09:00:00Z',
+        updated_at: '2026-11-28T09:00:00Z',
+        photos: [],
+      },
+    ]
     const wrapper = mount(MomentRouteMap, {
-      props: { moments: sampleMoments, activeMomentId: null },
+      props: { moments: overseasAndChina, activeMomentId: null },
     })
     await nextTick()
 
-    expect(leafletState.tileUrls[0]).toContain('autonavi.com')
+    expect(leafletState.tileUrls[0]).toContain('server.arcgisonline.com')
+    expect(leafletState.tileUrls[0]).toContain('World_Street_Map')
     expect(leafletState.tileUrls[0]).not.toContain('cartocdn.com')
-    expect(leafletState.markers).toHaveLength(2)
+    expect(leafletState.markers).toHaveLength(3)
     expect(leafletState.polylines).toHaveLength(1)
 
-    // 默认高德中文瓦片下，WGS-84 存储坐标自动转为 GCJ-02 渲染，避免国内偏移
-    const p1 = wgs84ToGcj02(30.663, 104.053)
-    const p2 = wgs84ToGcj02(30.259, 120.148)
-    expect(leafletState.polylines[0].latlngs[0][0]).toBeCloseTo(p1.latitude, 5)
-    expect(leafletState.polylines[0].latlngs[1][0]).toBeCloseTo(p2.latitude, 5)
+    // 默认全球底图直接使用标准 WGS-84 坐标，国内与海外坐标均无偏移
+    expect(leafletState.polylines[0].latlngs).toEqual([
+      [30.663, 104.053],
+      [30.259, 120.148],
+      [43.7711, 11.2486],
+    ])
 
     // 点击标点触发节点定位
     leafletState.markers[1].handlers.click()
     expect(wrapper.emitted('select-moment')?.[0]).toEqual([2])
 
-    // 切换到 OSM 底图后直接使用标准 WGS-84 坐标
+    // 切换到国内高德底图时，国内点自动转为 GCJ-02，海外点保持不变
+    await wrapper.get('[data-testid="tile-switch-amap"]').trigger('click')
+    expect(leafletState.tileUrls[leafletState.tileUrls.length - 1]).toContain('autonavi.com')
+    const p1 = wgs84ToGcj02(30.663, 104.053)
+    expect(leafletState.polylines[0].latlngs[0][0]).toBeCloseTo(p1.latitude, 5)
+    expect(leafletState.polylines[0].latlngs[2]).toEqual([43.7711, 11.2486])
+
+    // 切换到 OSM 底图后恢复标准 WGS-84 坐标
     await wrapper.get('[data-testid="tile-switch-osm"]').trigger('click')
     expect(leafletState.tileUrls[leafletState.tileUrls.length - 1]).toContain('openstreetmap.org')
     expect(leafletState.polylines[0].latlngs).toEqual([
       [30.663, 104.053],
       [30.259, 120.148],
+      [43.7711, 11.2486],
     ])
   })
 
@@ -172,14 +199,18 @@ describe('MomentRouteMap', () => {
     vi.useRealTimers()
   })
 
-  it('converts GCJ-02 click coordinates back to standard WGS-84 in pickerMode on default Amap tiles', async () => {
+  it('picks WGS-84 directly on global tiles and converts GCJ-02 back to WGS-84 after switching to Amap in pickerMode', async () => {
     const wrapper = mount(MomentRouteMap, {
       props: { moments: [], activeMomentId: null, pickerMode: true, pickedCoords: null },
     })
     await nextTick()
 
+    leafletState.mapHandlers.click?.({ latlng: { lat: 43.7711, lng: 11.2486 } })
+    expect(wrapper.emitted('pick-coords')?.[0]).toEqual([{ latitude: 43.7711, longitude: 11.2486 }])
+
+    await wrapper.get('[data-testid="tile-switch-amap"]').trigger('click')
     leafletState.mapHandlers.click?.({ latlng: { lat: 31.2304, lng: 121.4737 } })
     const expected = gcj02ToWgs84(31.2304, 121.4737)
-    expect(wrapper.emitted('pick-coords')?.[0]).toEqual([expected])
+    expect(wrapper.emitted('pick-coords')?.[1]).toEqual([expected])
   })
 })

@@ -34,8 +34,8 @@ const showMapPanel = ref(typeof window !== 'undefined' ? window.innerWidth >= 10
 const activeMomentId = ref<number | null>(null)
 
 const amapConfigured = ref(false)
-const maxImageSize = ref(20 * 1024 * 1024)
-const maxVideoSize = ref(2 * 1024 * 1024 * 1024)
+const maxImageSize = ref(0)
+const maxVideoSize = ref(0)
 
 const uploadModalVisible = ref(false)
 const editingMoment = ref<Moment | null>(null)
@@ -109,8 +109,8 @@ async function loadConfig() {
   try {
     const cfg = await getConfig()
     amapConfigured.value = Boolean(cfg.amap_configured || cfg.amap_key)
-    if (cfg.max_image_size) maxImageSize.value = cfg.max_image_size
-    if (cfg.max_video_size) maxVideoSize.value = cfg.max_video_size
+    if (typeof cfg.max_image_size === 'number') maxImageSize.value = cfg.max_image_size
+    if (typeof cfg.max_video_size === 'number') maxVideoSize.value = cfg.max_video_size
   } catch {
     // 保持默认值
   }

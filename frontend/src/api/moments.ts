@@ -43,6 +43,7 @@ export function inspectExif(file: File) {
   formData.append('file', file)
   return request.post<ExifInspectResult>('/moments/inspect-exif', formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 0,
   })
 }
 

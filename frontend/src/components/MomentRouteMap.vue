@@ -5,7 +5,7 @@ import 'leaflet/dist/leaflet.css'
 import type { Moment } from '../types'
 import { gcj02ToWgs84, wgs84ToGcj02 } from '../utils/coords'
 
-type TileSourceId = 'amap' | 'satellite' | 'osm'
+type TileSourceId = 'world' | 'osm' | 'satellite' | 'amap'
 
 interface TileSourceConfig {
   id: TileSourceId
@@ -18,20 +18,11 @@ interface TileSourceConfig {
 }
 
 const TILE_SOURCES: Record<TileSourceId, TileSourceConfig> = {
-  amap: {
-    id: 'amap',
-    label: '中文',
-    url: 'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
-    subdomains: '1234',
-    attribution: '&copy; 高德地图',
-    maxZoom: 18,
-    coordSystem: 'gcj02',
-  },
-  satellite: {
-    id: 'satellite',
-    label: '卫星',
-    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-    attribution: '&copy; Esri World Imagery',
+  world: {
+    id: 'world',
+    label: '全球',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+    attribution: '&copy; Esri World Street Map',
     maxZoom: 18,
     coordSystem: 'wgs84',
   },
@@ -42,6 +33,23 @@ const TILE_SOURCES: Record<TileSourceId, TileSourceConfig> = {
     attribution: '&copy; OpenStreetMap contributors',
     maxZoom: 19,
     coordSystem: 'wgs84',
+  },
+  satellite: {
+    id: 'satellite',
+    label: '卫星',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution: '&copy; Esri World Imagery',
+    maxZoom: 18,
+    coordSystem: 'wgs84',
+  },
+  amap: {
+    id: 'amap',
+    label: '国内',
+    url: 'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
+    subdomains: '1234',
+    attribution: '&copy; 高德地图（仅国内）',
+    maxZoom: 18,
+    coordSystem: 'gcj02',
   },
 }
 
@@ -69,7 +77,7 @@ let activeTileLayer: L.TileLayer | null = null
 let overlayGroup: L.LayerGroup | null = null
 let playbackTimer: ReturnType<typeof setInterval> | null = null
 
-const activeTileId = ref<TileSourceId>('amap')
+const activeTileId = ref<TileSourceId>('world')
 const isPlaying = ref(false)
 const playbackIndex = ref(0)
 
@@ -271,12 +279,14 @@ onMounted(() => {
   if (!mapEl.value) return
   const initialCenter: [number, number] = props.pickedCoords
     ? toMapLatLng(props.pickedCoords.latitude, props.pickedCoords.longitude)
-    : [35.0, 105.0]
-  const initialZoom = props.pickedCoords ? 12 : 4
+    : [30.0, 80.0]
+  const initialZoom = props.pickedCoords ? 12 : 3
 
   mapInstance = L.map(mapEl.value, {
     center: initialCenter,
     zoom: initialZoom,
+    minZoom: 2,
+    worldCopyJump: true,
     zoomControl: true,
     attributionControl: true,
   })

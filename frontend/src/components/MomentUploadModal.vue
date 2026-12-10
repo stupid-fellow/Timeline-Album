@@ -35,11 +35,13 @@ const props = withDefaults(
     editingMoment?: Moment | null
     recentLocations: RecentLocation[]
     amapConfigured: boolean
-    maxImageSize: number
-    maxVideoSize: number
+    maxImageSize?: number
+    maxVideoSize?: number
   }>(),
   {
     editingMoment: null,
+    maxImageSize: 0,
+    maxVideoSize: 0,
   },
 )
 
@@ -171,7 +173,7 @@ async function handleSelectedFiles(fileList: FileList | File[]) {
       continue
     }
     const maxBytes = kind === 'video' ? props.maxVideoSize : props.maxImageSize
-    if (file.size > maxBytes) {
+    if (maxBytes > 0 && file.size > maxBytes) {
       ElMessage.warning(`${file.name} 超过大小上限（${formatFileSize(maxBytes)}）`)
       continue
     }
@@ -461,7 +463,12 @@ async function handleSubmit() {
           <el-icon class="drop-icon"><UploadFilled /></el-icon>
           <p class="drop-title">点击选择或拖拽照片、视频到这里</p>
           <p class="drop-sub">
-            图片单文件 ≤ {{ formatFileSize(maxImageSize) }} · 视频（MP4 / MOV / WebM）单文件 ≤ {{ formatFileSize(maxVideoSize) }}
+            <template v-if="maxImageSize <= 0 && maxVideoSize <= 0">
+              支持 JPG / PNG / GIF / WebP 照片与 MP4 / MOV / WebM 视频 · 不限单文件大小
+            </template>
+            <template v-else>
+              图片{{ maxImageSize > 0 ? `单文件 ≤ ${formatFileSize(maxImageSize)}` : '不限大小' }} · 视频（MP4 / MOV / WebM）{{ maxVideoSize > 0 ? `单文件 ≤ ${formatFileSize(maxVideoSize)}` : '不限大小' }}
+            </template>
           </p>
         </div>
 

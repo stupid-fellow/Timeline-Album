@@ -64,18 +64,28 @@ class RequestBodyLimitMiddleware:
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
             path = scope.get("path", "")
-            # 时光节点媒体上传放宽至 2GB+16MB（流式落盘）；EXIF 预检为图片上限+2MB；其余保持 12MB 抗 DoS
+            # 媒体上传端点按配置放行（<=0 表示不限制单文件大小，流式落盘）；其余端点保持 12MB 抗 DoS
+            limit: int | None
             if path.startswith("/api/moments/") and path.endswith("/photos"):
-                limit = settings.MAX_VIDEO_FILE_SIZE + 16 * 1024 * 1024
+                if settings.MAX_VIDEO_FILE_SIZE <= 0 or settings.MAX_MOMENT_IMAGE_SIZE <= 0:
+                    limit = None
+                else:
+                    limit = max(settings.MAX_VIDEO_FILE_SIZE, settings.MAX_MOMENT_IMAGE_SIZE) + 16 * 1024 * 1024
+            elif path.startswith("/api/photos/upload/"):
+                if settings.MAX_FILE_SIZE <= 0 or settings.MAX_VIDEO_FILE_SIZE <= 0:
+                    limit = None
+                else:
+                    limit = max(settings.MAX_FILE_SIZE, settings.MAX_VIDEO_FILE_SIZE) + 16 * 1024 * 1024
             elif path == "/api/moments/inspect-exif":
-                limit = settings.MAX_MOMENT_IMAGE_SIZE + 2 * 1024 * 1024
+                limit = None if settings.MAX_MOMENT_IMAGE_SIZE <= 0 else settings.MAX_MOMENT_IMAGE_SIZE + 2 * 1024 * 1024
             else:
                 limit = settings.MAX_REQUEST_BODY_SIZE
-            for key, value in scope.get("headers", []):
-                if key == b"content-length" and value.isdigit() and int(value) > limit:
-                    response = JSONResponse({"detail": "请求体过大"}, status_code=413)
-                    await response(scope, receive, send)
-                    return
+            if limit is not None:
+                for key, value in scope.get("headers", []):
+                    if key == b"content-length" and value.isdigit() and int(value) > limit:
+                        response = JSONResponse({"detail": "请求体过大"}, status_code=413)
+                        await response(scope, receive, send)
+                        return
         await self.app(scope, receive, send)
 
 

@@ -6,6 +6,7 @@ export function uploadPhoto(locationId: number, file: File, onProgress?: (p: num
   formData.append('file', file)
   return request.post<Photo>(`/photos/upload/${locationId}`, formData, {
     headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 0,
     onUploadProgress: (e) => {
       if (e.total && onProgress) {
         onProgress(Math.round((e.loaded / e.total) * 100))

@@ -1,4 +1,5 @@
 import logging
+import mimetypes
 from pathlib import PurePosixPath
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File
 from sqlalchemy import or_
@@ -20,6 +21,7 @@ from app.models.user import User
 from app.schemas.photo import PhotoResponse
 from app.utils.exif import extract_photo_exif
 from app.utils.image import validate_image, save_image, delete_image_files
+from app.utils import video as video_utils
 from app.utils.upload import UploadSizeExceeded, read_upload_limited_sync
 from app.utils.storage import (
     StoredFileUnavailable,
@@ -104,38 +106,76 @@ def upload_photo(
         logger.warning(f"照片上传失败: 地点不存在 (location_id: {location_id}, user_id: {user_id})")
         raise HTTPException(status_code=404, detail="地点不存在")
 
-    # Validate file size
-    try:
-        file_bytes = read_upload_limited_sync(file, settings.MAX_FILE_SIZE)
-    except UploadSizeExceeded:
-        logger.warning(f"照片上传失败: 文件超过限制 ({settings.MAX_FILE_SIZE} bytes)")
-        raise HTTPException(status_code=400, detail="文件大小超过 10MB 限制")
+    filename = (file.filename or "photo.jpg")[:255]
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
 
-    # Validate file type
-    if not validate_image(file_bytes):
-        logger.warning(f"照片上传失败: 非法图片格式 (filename: {file.filename})")
-        raise HTTPException(status_code=400, detail="不是合法的图片文件")
+    if ext in settings.ALLOWED_VIDEO_EXTENSIONS:
+        try:
+            saved = video_utils.save_video_stream(
+                file.file,
+                filename,
+                max_bytes=settings.MAX_VIDEO_FILE_SIZE,
+            )
+        except UploadSizeExceeded:
+            max_gb = round(settings.MAX_VIDEO_FILE_SIZE / (1024 * 1024 * 1024), 2)
+            raise HTTPException(status_code=400, detail=f"视频文件大小超过 {max_gb}GB 限制")
+        except ValueError as exc:
+            logger.warning(f"旅行视频上传失败: {exc} (filename: {file.filename})")
+            raise HTTPException(status_code=400, detail=str(exc))
 
-    # 端点是普通 def（自动进线程池，评审 M-7）：PIL 重活与同步 DB 都不占事件循环；
-    # save_image 会做扩展名/格式一致性校验（ValueError → 400）
-    try:
-        paths = save_image(file_bytes, file.filename or "photo.jpg")
-    except ValueError as exc:
-        logger.warning(f"照片上传失败: {exc} (filename: {file.filename})")
-        raise HTTPException(status_code=400, detail=str(exc))
+        photo = Photo(
+            location_id=location_id,
+            original_path=saved.original_path,
+            thumbnail_path=saved.thumbnail_path,
+            file_name=filename,
+            file_size=saved.file_size,
+            media_type="video",
+            mime_type=saved.mime_type,
+            duration=saved.duration,
+            taken_at=saved.taken_at,
+            latitude=saved.latitude,
+            longitude=saved.longitude,
+        )
+        orig_path, thumb_path = saved.original_path, saved.thumbnail_path
+    else:
+        # Validate file size (when MAX_FILE_SIZE > 0)
+        try:
+            file_bytes = read_upload_limited_sync(file, settings.MAX_FILE_SIZE)
+        except UploadSizeExceeded:
+            max_mb = max(1, settings.MAX_FILE_SIZE // (1024 * 1024))
+            logger.warning(f"照片上传失败: 文件超过限制 ({settings.MAX_FILE_SIZE} bytes)")
+            raise HTTPException(status_code=400, detail=f"文件大小超过 {max_mb}MB 限制")
 
-    exif_meta = extract_photo_exif(file_bytes)
-    photo = Photo(
-        location_id=location_id,
-        original_path=paths["original_path"],
-        thumbnail_path=paths["thumbnail_path"],
-        # PRD 12.4 的 VARCHAR(255)：入库前截断，SQLite 不强制 VARCHAR 长度（评审 M-13）
-        file_name=(file.filename or "photo.jpg")[:255],
-        file_size=len(file_bytes),
-        taken_at=exif_meta.taken_at,
-        latitude=exif_meta.latitude,
-        longitude=exif_meta.longitude,
-    )
+        # Validate file type
+        if not validate_image(file_bytes):
+            logger.warning(f"照片上传失败: 非法图片格式 (filename: {file.filename})")
+            raise HTTPException(status_code=400, detail="不是合法的图片文件")
+
+        # 端点是普通 def（自动进线程池，评审 M-7）：PIL 重活与同步 DB 都不占事件循环；
+        # save_image 会做扩展名/格式一致性校验（ValueError → 400）
+        try:
+            paths = save_image(file_bytes, filename)
+        except ValueError as exc:
+            logger.warning(f"照片上传失败: {exc} (filename: {file.filename})")
+            raise HTTPException(status_code=400, detail=str(exc))
+
+        exif_meta = extract_photo_exif(file_bytes)
+        mime_type = mimetypes.guess_type(filename)[0] or "image/jpeg"
+        photo = Photo(
+            location_id=location_id,
+            original_path=paths["original_path"],
+            thumbnail_path=paths["thumbnail_path"],
+            # PRD 12.4 的 VARCHAR(255)：入库前截断，SQLite 不强制 VARCHAR 长度（评审 M-13）
+            file_name=filename,
+            file_size=len(file_bytes),
+            media_type="image",
+            mime_type=mime_type,
+            taken_at=exif_meta.taken_at,
+            latitude=exif_meta.latitude,
+            longitude=exif_meta.longitude,
+        )
+        orig_path, thumb_path = paths["original_path"], paths["thumbnail_path"]
+
     db.add(photo)
     try:
         db.flush()
@@ -144,16 +184,18 @@ def upload_photo(
         # 数据库写入失败时清理已落盘的文件，避免孤儿文件
         db.rollback()
         try:
-            delete_image_files(paths["original_path"], paths["thumbnail_path"])
+            delete_image_files(orig_path, thumb_path)
         except Exception as cleanup_error:
             logger.warning(
-                f"回滚后清理照片文件失败: {paths['original_path']}, {paths['thumbnail_path']}, 错误: {cleanup_error}"
+                f"回滚后清理照片文件失败: {orig_path}, {thumb_path}, 错误: {cleanup_error}"
             )
         logger.exception("照片数据库记录写入失败")
         raise HTTPException(status_code=500, detail="照片保存失败，请稍后重试")
     db.refresh(photo)
 
-    return _photo_response(photo)
+    user = db.query(User).filter(User.id == user_id).first()
+    auth_ver = user.auth_version if user else 1
+    return photo_to_response(photo, user_id=user_id, auth_version=auth_ver)
 
 
 @router.get("/{photo_id}/original")

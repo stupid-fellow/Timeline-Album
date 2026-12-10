@@ -37,7 +37,7 @@ def validate_image(file_bytes: bytes) -> bool:
 
 def save_image(file_bytes: bytes, original_filename: str, max_size: int | None = None) -> dict:
     limit = settings.MAX_FILE_SIZE if max_size is None else max_size
-    if len(file_bytes) > limit:
+    if limit > 0 and len(file_bytes) > limit:
         raise ValueError("文件大小超过限制")
 
     ext = original_filename.rsplit(".", 1)[-1].lower() if "." in original_filename else "jpg"

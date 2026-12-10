@@ -241,21 +241,57 @@ describe('TripDetailView', () => {
     expect(ElMessage.warning).not.toHaveBeenCalledWith('当前地点正在上传中，请稍候')
   })
 
-  it('pre-checks photo size and type before hitting the server (I-18)', async () => {
+  it('allows large images and videos without size cap while still rejecting unsupported file types', async () => {
     vi.mocked(getTrip).mockResolvedValue({ data: mockTripData } as any)
+    vi.mocked(uploadPhoto).mockResolvedValue({ data: { id: 11 } } as any)
     const wrapper = mount(TripDetailView, { global: { stubs: uploadStubs } })
     await flushPromises()
     await wrapper.get('.location-toggle').trigger('click')
     await flushPromises()
 
     const beforeUpload = wrapper.getComponent(ElUploadStub).props('beforeUpload')!
-    const oversize = new File([new ArrayBuffer(10 * 1024 * 1024 + 1)], 'big.jpg', { type: 'image/jpeg' })
-    await beforeUpload(oversize)
+    const largeImage = new File([new ArrayBuffer(12 * 1024 * 1024)], 'big.jpg', { type: 'image/jpeg' })
+    const videoFile = new File(['mp4'], 'clip.mp4', { type: 'video/mp4' })
     const wrongType = new File(['x'], 'note.txt', { type: 'text/plain' })
-    await beforeUpload(wrongType)
 
-    expect(uploadPhoto).not.toHaveBeenCalled()
-    expect(ElMessage.warning).toHaveBeenCalledTimes(2)
+    await beforeUpload(largeImage)
+    await beforeUpload(videoFile)
+    await beforeUpload(wrongType)
+    await flushPromises()
+
+    expect(uploadPhoto).toHaveBeenCalledTimes(2)
+    expect(uploadPhoto).toHaveBeenNthCalledWith(1, 1, largeImage, expect.any(Function))
+    expect(uploadPhoto).toHaveBeenNthCalledWith(2, 1, videoFile, expect.any(Function))
+    expect(ElMessage.warning).toHaveBeenCalledTimes(1)
+  })
+
+  it('supports drag-and-drop file upload on location photo dropzone without triggering location reorder', async () => {
+    vi.mocked(getTrip).mockResolvedValue({ data: mockTripData } as any)
+    vi.mocked(uploadPhoto).mockResolvedValue({ data: { id: 12 } } as any)
+    const wrapper = mount(TripDetailView, { global: { stubs: uploadStubs } })
+    await flushPromises()
+    await wrapper.get('.location-toggle').trigger('click')
+    await flushPromises()
+
+    const dropzone = wrapper.get('[data-testid="location-dropzone-1"]')
+    const fileA = new File(['a'], 'drop-a.jpg', { type: 'image/jpeg' })
+    const fileB = new File(['b'], 'drop-b.mp4', { type: 'video/mp4' })
+
+    await dropzone.trigger('dragover', {
+      dataTransfer: { types: ['Files'], files: [fileA, fileB] },
+    })
+    expect(dropzone.classes()).toContain('is-drag-over')
+
+    await dropzone.trigger('drop', {
+      dataTransfer: { types: ['Files'], files: [fileA, fileB] },
+    })
+    await flushPromises()
+
+    expect(dropzone.classes()).not.toContain('is-drag-over')
+    expect(uploadPhoto).toHaveBeenCalledTimes(2)
+    expect(uploadPhoto).toHaveBeenNthCalledWith(1, 1, fileA, expect.any(Function))
+    expect(uploadPhoto).toHaveBeenNthCalledWith(2, 1, fileB, expect.any(Function))
+    expect(updateSortOrder).not.toHaveBeenCalled()
   })
 
   it('serializes sort requests and rolls back locally on failure (M-25)', async () => {

@@ -211,8 +211,11 @@ def save_video_stream(
     try:
         with video_path.open("wb") as out:
             while True:
-                remaining = limit - total
-                read_size = min(VIDEO_CHUNK_SIZE, remaining + 1)
+                if limit > 0:
+                    remaining = limit - total
+                    read_size = min(VIDEO_CHUNK_SIZE, remaining + 1)
+                else:
+                    read_size = VIDEO_CHUNK_SIZE
                 chunk = file_obj.read(read_size)
                 if not chunk:
                     break
@@ -221,7 +224,7 @@ def save_video_stream(
                     if not _validate_video_magic(ext, chunk[:32]):
                         raise ValueError("不是合法的视频文件")
                 total += len(chunk)
-                if total > limit:
+                if limit > 0 and total > limit:
                     raise UploadSizeExceeded(f"视频文件超过大小限制 ({limit} bytes)")
                 out.write(chunk)
         if total == 0:

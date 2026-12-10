@@ -33,11 +33,11 @@ class Settings(BaseSettings):
     # 交给 docker compose 会被入口拒绝启动
     DATABASE_URL: str = "sqlite:///./data/db/footprint.db"
 
-    # Upload
+    # Upload（0 表示不限制单文件大小，可通过环境变量显式配置上限）
     UPLOAD_DIR: Path = Path("data/uploads")
-    MAX_FILE_SIZE: int = 10 * 1024 * 1024  # 10MB (legacy trip photos)
-    MAX_MOMENT_IMAGE_SIZE: int = 20 * 1024 * 1024  # 20MB (moment photos)
-    MAX_VIDEO_FILE_SIZE: int = 2 * 1024 * 1024 * 1024  # 2GB (moment videos)
+    MAX_FILE_SIZE: int = 0
+    MAX_MOMENT_IMAGE_SIZE: int = 0
+    MAX_VIDEO_FILE_SIZE: int = 0
     MAX_IMPORT_SIZE: int = 1 * 1024 * 1024  # 1MB
     THUMBNAIL_WIDTH: int = 300
     THUMBNAIL_QUALITY: int = 85

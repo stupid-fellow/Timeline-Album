@@ -435,7 +435,7 @@ def test_compose_builds_locally_and_routes_large_upload_tmpdir_to_data_volume():
 def test_nginx_supports_2gb_streaming_upload_stream_token_hiding_and_leaflet_csp():
     nginx = (REPOSITORY_ROOT / "frontend" / "nginx.conf").read_text(encoding="utf-8")
 
-    assert "client_max_body_size 2100m;" in nginx
+    assert "client_max_body_size 0;" in nginx
     assert "proxy_request_buffering off;" in nginx
     assert "proxy_read_timeout 600s;" in nginx
     assert "location ~ ^/api/photos/\\d+/stream$ {" in nginx

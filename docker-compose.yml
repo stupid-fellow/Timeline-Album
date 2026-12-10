@@ -27,7 +27,9 @@ services:
       - AMAP_SECURITY_CODE=${AMAP_SECURITY_CODE:-}
       - ALLOW_REGISTRATION=${ALLOW_REGISTRATION:-true}
       - ENABLE_OSM_GEOCODE=${ENABLE_OSM_GEOCODE:-true}
-      - MAX_VIDEO_FILE_SIZE=${MAX_VIDEO_FILE_SIZE:-2147483648}
+      - MAX_FILE_SIZE=${MAX_FILE_SIZE:-0}
+      - MAX_MOMENT_IMAGE_SIZE=${MAX_MOMENT_IMAGE_SIZE:-0}
+      - MAX_VIDEO_FILE_SIZE=${MAX_VIDEO_FILE_SIZE:-0}
       - TMPDIR=/app/footprint-data/tmp
       - DATABASE_URL=sqlite:////app/footprint-data/db/footprint.db
       - UPLOAD_DIR=/app/footprint-data/uploads
