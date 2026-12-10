@@ -433,4 +433,71 @@ describe('PhotoViewer', () => {
       clickSpy.mockRestore()
     }
   })
+
+  it('supports double-click zoom, blocks swipe while zoomed, and resets zoom on index change', async () => {
+    localStorage.setItem('token', 'zoom-token')
+    request.defaults.adapter = vi.fn(async (config: any) => ({
+      data: new Blob(['img'], { type: 'image/jpeg' }),
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config,
+    }))
+    vi.mocked(URL.createObjectURL).mockReturnValue('blob:zoom-1')
+
+    const photosWithPreview = [
+      {
+        id: 1,
+        original_url: '/api/photos/1/original',
+        preview_url: '/api/photos/1/preview',
+        thumbnail_url: '/api/photos/1/thumbnail',
+        file_name: 'p1.jpg',
+      },
+      {
+        id: 2,
+        original_url: '/api/photos/2/original',
+        preview_url: '/api/photos/2/preview',
+        thumbnail_url: '/api/photos/2/thumbnail',
+        file_name: 'p2.jpg',
+      },
+    ]
+
+    const wrapper = mount(PhotoViewer, {
+      props: { photos: photosWithPreview, index: 0, visible: true },
+      global: { stubs: globalStubs },
+    })
+    await vi.waitFor(() => expect(wrapper.get('.viewer-content img').attributes('src')).toBe('blob:zoom-1'))
+    await flushPromises()
+
+    const stage = wrapper.get('.viewer-stage')
+    await stage.trigger('dblclick')
+    await nextTick()
+    expect(stage.classes()).toContain('viewer-stage--zoomed')
+    expect(wrapper.get('.viewer-content img').attributes('style')).toContain('scale(2.5)')
+
+    // 放大状态下水平滑动不得切图
+    const viewerEl = wrapper.get('.photo-viewer')
+    await viewerEl.trigger('touchstart', {
+      changedTouches: [{ identifier: 1, clientX: 200, clientY: 100 }],
+      touches: [{ identifier: 1, clientX: 200, clientY: 100 }],
+    })
+    await viewerEl.trigger('touchend', {
+      changedTouches: [{ identifier: 1, clientX: 40, clientY: 100 }],
+      touches: [],
+    })
+    expect(wrapper.emitted('update:index')).toBeUndefined()
+
+    // 再次双击恢复 1x
+    await stage.trigger('dblclick')
+    await nextTick()
+    expect(stage.classes()).not.toContain('viewer-stage--zoomed')
+
+    // 放大后切换 index 自动复位缩放
+    await stage.trigger('dblclick')
+    await nextTick()
+    expect(stage.classes()).toContain('viewer-stage--zoomed')
+    await wrapper.setProps({ index: 1 })
+    await nextTick()
+    expect(stage.classes()).not.toContain('viewer-stage--zoomed')
+  })
 })

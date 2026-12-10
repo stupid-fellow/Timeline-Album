@@ -1,0 +1,1 @@
+import{c as e}from"./index-iOW4sXRJ.js";function t(t,n){return e.get(`/amap/poi/search`,{params:{keywords:t,city:n||``}})}export{t};

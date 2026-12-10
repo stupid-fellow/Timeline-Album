@@ -43,6 +43,59 @@ const retryNonce = ref(0)
 const downloading = ref(false)
 let prefetchController: AbortController | null = null
 
+const MIN_ZOOM = 1
+const MAX_ZOOM = 4
+const DBLCLICK_ZOOM = 2.5
+const stageRef = ref<HTMLElement | null>(null)
+const zoomScale = ref(1)
+const panX = ref(0)
+const panY = ref(0)
+const isPanning = ref(false)
+
+const imageTransformStyle = computed(() => {
+  if (zoomScale.value === 1 && panX.value === 0 && panY.value === 0) {
+    return undefined
+  }
+  return {
+    transform: `translate3d(${panX.value}px, ${panY.value}px, 0) scale(${zoomScale.value})`,
+    cursor: zoomScale.value > 1 ? (isPanning.value ? 'grabbing' : 'grab') : 'zoom-in',
+  }
+})
+
+function clampPan(nextX: number, nextY: number, scale: number): { x: number; y: number } {
+  if (scale <= 1) return { x: 0, y: 0 }
+  const rect = stageRef.value?.getBoundingClientRect()
+  const maxX = rect && rect.width > 0 ? (rect.width * (scale - 1)) / 2 : 600
+  const maxY = rect && rect.height > 0 ? (rect.height * (scale - 1)) / 2 : 600
+  return {
+    x: Math.max(-maxX, Math.min(maxX, nextX)),
+    y: Math.max(-maxY, Math.min(maxY, nextY)),
+  }
+}
+
+function applyZoom(nextScale: number, nextX = panX.value, nextY = panY.value) {
+  const clampedScale = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(nextScale.toFixed(3))))
+  zoomScale.value = clampedScale
+  if (clampedScale <= 1) {
+    panX.value = 0
+    panY.value = 0
+    return
+  }
+  const clamped = clampPan(nextX, nextY, clampedScale)
+  panX.value = clamped.x
+  panY.value = clamped.y
+  if (clampedScale > 1.5 && hasDistinctPreview.value && !viewingOriginal.value) {
+    handleViewOriginal()
+  }
+}
+
+function resetZoom() {
+  zoomScale.value = 1
+  panX.value = 0
+  panY.value = 0
+  isPanning.value = false
+}
+
 const hasDistinctPreview = computed(() =>
   Boolean(!isCurrentVideo.value && currentMedia.value?.preview_url && currentMedia.value.preview_url !== currentMedia.value.original_url),
 )
@@ -161,17 +214,114 @@ const SWIPE_VERTICAL_RATIO = 1.5
 let trackedTouchId: number | null = null
 let touchStartX = 0
 let touchStartY = 0
+let pinchStartDist = 0
+let pinchStartScale = 1
+let touchPanStartX = 0
+let touchPanStartY = 0
+let mousePanStartX = 0
+let mousePanStartY = 0
+let mouseOrigPanX = 0
+let mouseOrigPanY = 0
+
+function getTouchDistance(t1: Touch, t2: Touch): number {
+  const dx = t1.clientX - t2.clientX
+  const dy = t1.clientY - t2.clientY
+  return Math.hypot(dx, dy)
+}
+
+function handleStageDblClick(e: MouseEvent) {
+  if (isCurrentVideo.value) return
+  if (zoomScale.value > 1) {
+    resetZoom()
+    return
+  }
+  if (imageState.value !== 'ready') return
+  const rect = stageRef.value?.getBoundingClientRect()
+  if (rect && rect.width > 0 && rect.height > 0) {
+    const offsetX = e.clientX - (rect.left + rect.width / 2)
+    const offsetY = e.clientY - (rect.top + rect.height / 2)
+    applyZoom(DBLCLICK_ZOOM, -offsetX * (DBLCLICK_ZOOM - 1), -offsetY * (DBLCLICK_ZOOM - 1))
+  } else {
+    applyZoom(DBLCLICK_ZOOM, 0, 0)
+  }
+}
+
+function handleStageWheel(e: WheelEvent) {
+  if (isCurrentVideo.value || imageState.value !== 'ready') return
+  const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15
+  applyZoom(zoomScale.value * factor)
+}
+
+function handleStageMouseDown(e: MouseEvent) {
+  if (isCurrentVideo.value || zoomScale.value <= 1 || e.button !== 0) return
+  e.preventDefault()
+  isPanning.value = true
+  mousePanStartX = e.clientX
+  mousePanStartY = e.clientY
+  mouseOrigPanX = panX.value
+  mouseOrigPanY = panY.value
+}
+
+function handleStageMouseMove(e: MouseEvent) {
+  if (!isPanning.value) return
+  const dx = e.clientX - mousePanStartX
+  const dy = e.clientY - mousePanStartY
+  const clamped = clampPan(mouseOrigPanX + dx, mouseOrigPanY + dy, zoomScale.value)
+  panX.value = clamped.x
+  panY.value = clamped.y
+}
+
+function handleStageMouseUp() {
+  isPanning.value = false
+}
 
 function handleTouchStart(e: TouchEvent) {
+  if (!isCurrentVideo.value && e.touches.length === 2) {
+    trackedTouchId = null
+    pinchStartDist = getTouchDistance(e.touches[0], e.touches[1])
+    pinchStartScale = zoomScale.value
+    return
+  }
   if (trackedTouchId !== null) return
   const touch = e.changedTouches[0]
   if (!touch) return
   trackedTouchId = touch.identifier
   touchStartX = touch.clientX
   touchStartY = touch.clientY
+  touchPanStartX = panX.value
+  touchPanStartY = panY.value
+}
+
+function handleTouchMove(e: TouchEvent) {
+  if (!props.visible || isCurrentVideo.value) return
+  if (e.touches.length === 2 && pinchStartDist > 0) {
+    const dist = getTouchDistance(e.touches[0], e.touches[1])
+    if (dist > 0) {
+      applyZoom(pinchStartScale * (dist / pinchStartDist))
+    }
+    return
+  }
+  if (zoomScale.value > 1 && e.touches.length === 1 && trackedTouchId !== null) {
+    let touch: Touch | undefined
+    for (let i = 0; i < e.touches.length; i++) {
+      if (e.touches[i].identifier === trackedTouchId) {
+        touch = e.touches[i]
+        break
+      }
+    }
+    if (!touch) return
+    const dx = touch.clientX - touchStartX
+    const dy = touch.clientY - touchStartY
+    const clamped = clampPan(touchPanStartX + dx, touchPanStartY + dy, zoomScale.value)
+    panX.value = clamped.x
+    panY.value = clamped.y
+  }
 }
 
 function handleTouchEnd(e: TouchEvent) {
+  if (pinchStartDist > 0 && e.touches.length < 2) {
+    pinchStartDist = 0
+  }
   let touch: Touch | undefined
   for (let i = 0; i < e.changedTouches.length; i++) {
     if (e.changedTouches[i].identifier === trackedTouchId) {
@@ -181,6 +331,9 @@ function handleTouchEnd(e: TouchEvent) {
   }
   trackedTouchId = null
   if (!touch || !props.visible || e.touches.length > 0) return
+
+  // 放大状态下禁止误触左右切图或下滑关闭
+  if (zoomScale.value > 1) return
 
   const dx = touch.clientX - touchStartX
   const dy = touch.clientY - touchStartY
@@ -248,6 +401,7 @@ function formatTakenAt(raw?: string | null): string {
 
 watch(() => props.index, () => {
   pauseVideo()
+  resetZoom()
   viewingOriginal.value = false
   retryNonce.value = 0
   prefetchNeighbors()
@@ -255,6 +409,7 @@ watch(() => props.index, () => {
 
 watch(() => props.visible, (visible, wasVisible) => {
   if (visible && !wasVisible) {
+    resetZoom()
     viewingOriginal.value = false
     retryNonce.value = 0
     rememberFocusAndOpen()
@@ -262,6 +417,7 @@ watch(() => props.visible, (visible, wasVisible) => {
     prefetchNeighbors()
   }
   if (!visible && wasVisible) {
+    resetZoom()
     stopPrefetch()
     pauseVideo()
     restoreFocus()
@@ -296,7 +452,9 @@ onUnmounted(() => {
     aria-label="照片查看器"
     @click.self="emit('close')"
     @touchstart.passive="handleTouchStart"
+    @touchmove.passive="handleTouchMove"
     @touchend.passive="handleTouchEnd"
+    @mouseup="handleStageMouseUp"
   >
     <el-button ref="closeButtonRef" class="viewer-close" circle aria-label="关闭照片查看器" @click="emit('close')">
       <el-icon><Close /></el-icon>
@@ -314,12 +472,22 @@ onUnmounted(() => {
         playsinline
         preload="metadata"
       ></video>
-      <div v-else class="viewer-stage">
+      <div
+        v-else
+        ref="stageRef"
+        class="viewer-stage"
+        :class="{ 'viewer-stage--zoomed': zoomScale > 1 }"
+        @dblclick="handleStageDblClick"
+        @wheel.prevent="handleStageWheel"
+        @mousedown="handleStageMouseDown"
+        @mousemove="handleStageMouseMove"
+      >
         <AuthenticatedImage
           :src="activeImageSrc"
           :alt="currentMedia?.file_name || `照片 ${index + 1}`"
           class="viewer-img"
-          :class="{ 'viewer-img--hidden': imageState === 'loading' || imageState === 'error' }"
+          :class="{ 'viewer-img--hidden': imageState === 'loading' || imageState === 'error', 'viewer-img--panning': isPanning }"
+          :style="imageTransformStyle"
           @state-change="imageState = $event"
         />
         <div v-if="imageState === 'loading'" class="viewer-status-overlay" role="status" aria-live="polite">
@@ -403,6 +571,9 @@ onUnmounted(() => {
   justify-content: center;
   min-width: min(320px, 80vw);
   min-height: 220px;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
 }
 
 .viewer-content :deep(img),
@@ -412,6 +583,11 @@ onUnmounted(() => {
   object-fit: contain;
   border-radius: var(--radius-sm);
   background: #000;
+  transform-origin: center center;
+  transition: opacity 0.2s ease, transform 0.16s ease-out;
+}
+
+.viewer-content :deep(.viewer-img--panning) {
   transition: opacity 0.2s ease;
 }
 
