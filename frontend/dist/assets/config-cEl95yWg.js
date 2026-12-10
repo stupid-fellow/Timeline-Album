@@ -1,1 +1,0 @@
-import{c as e}from"./index-iOW4sXRJ.js";async function t(){let{data:t}=await e.get(`/config`);return t}export{t};

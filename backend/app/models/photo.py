@@ -29,6 +29,9 @@ class Photo(Base):
     )
     file_name: Mapped[str] = mapped_column(String(255), nullable=False)
     file_size: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    content_hash: Mapped[str | None] = mapped_column(
+        String(64), nullable=True, index=True
+    )
     media_type: Mapped[str] = mapped_column(
         String(16), nullable=False, default="image", server_default="image"
     )

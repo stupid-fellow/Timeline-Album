@@ -539,3 +539,50 @@ class TestPhotoPreview:
         with ThreadPoolExecutor(max_workers=4) as pool:
             results = list(pool.map(lambda _: image_utils.ensure_preview_image(orig_files[0]), range(4)))
         assert len(set(results)) == 1
+
+
+@pytest.mark.integration
+class TestPhotoDeduplication:
+    """B3: 上传内容 SHA-256 哈希去重。"""
+
+    def test_deduplicate_blocks_same_user_duplicate_and_allows_other_users(
+        self, client, auth_headers, auth_headers_user_b, sample_trip_data, test_image_bytes, upload_dir, db_session
+    ):
+        from app.models.photo import Photo
+
+        resp = client.post("/api/trips", json=sample_trip_data, headers=auth_headers)
+        loc_id = client.get(f"/api/trips/{resp.json()['id']}", headers=auth_headers).json()["locations"][0]["id"]
+
+        # 1. 用户 A 首次上传（写库 content_hash）
+        r1 = client.post(
+            f"/api/photos/upload/{loc_id}?deduplicate=true",
+            files={"file": ("dup1.jpg", test_image_bytes, "image/jpeg")},
+            headers=auth_headers,
+        )
+        assert r1.status_code == 201
+        p_row = db_session.query(Photo).filter(Photo.id == r1.json()["id"]).first()
+        assert p_row is not None and len(p_row.content_hash or "") == 64
+
+        # 2. 用户 A 再次带 deduplicate=true 上传相同内容（哪怕文件名不同）→ 409 且不产生新文件
+        mid = client.post(
+            "/api/moments",
+            json={"happened_at": "2026-12-10T10:00:00Z", "location_name": "上海"},
+            headers=auth_headers,
+        ).json()["id"]
+        r2 = client.post(
+            f"/api/moments/{mid}/photos?deduplicate=true",
+            files={"file": ("renamed_dup.jpg", test_image_bytes, "image/jpeg")},
+            headers=auth_headers,
+        )
+        assert r2.status_code == 409
+        assert "重复" in r2.json()["detail"]
+
+        # 3. 用户 B 上传完全相同的图片不受影响
+        resp_b = client.post("/api/trips", json=sample_trip_data, headers=auth_headers_user_b)
+        loc_b = client.get(f"/api/trips/{resp_b.json()['id']}", headers=auth_headers_user_b).json()["locations"][0]["id"]
+        r3 = client.post(
+            f"/api/photos/upload/{loc_b}?deduplicate=true",
+            files={"file": ("user_b.jpg", test_image_bytes, "image/jpeg")},
+            headers=auth_headers_user_b,
+        )
+        assert r3.status_code == 201

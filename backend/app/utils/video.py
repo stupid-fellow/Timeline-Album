@@ -1,6 +1,7 @@
 """流式保存视频（支持最高 2GB、1MB 分块写盘防爆内存）+ 可选 ffprobe/ffmpeg 元数据与抽帧。"""
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import hashlib
 import json
 import logging
 import math
@@ -38,6 +39,7 @@ class SavedVideo:
     taken_at: datetime | None = None
     latitude: float | None = None
     longitude: float | None = None
+    content_hash: str | None = None
 
 
 def parse_iso6709(raw: str | None) -> tuple[float, float] | None:
@@ -208,6 +210,7 @@ def save_video_stream(
 
     total = 0
     first_chunk_checked = False
+    hasher = hashlib.sha256()
     try:
         with video_path.open("wb") as out:
             while True:
@@ -226,6 +229,7 @@ def save_video_stream(
                 total += len(chunk)
                 if limit > 0 and total > limit:
                     raise UploadSizeExceeded(f"视频文件超过大小限制 ({limit} bytes)")
+                hasher.update(chunk)
                 out.write(chunk)
         if total == 0:
             raise ValueError("不是合法的视频文件")
@@ -248,4 +252,5 @@ def save_video_stream(
         taken_at=taken_at,
         latitude=lat,
         longitude=lng,
+        content_hash=hasher.hexdigest(),
     )

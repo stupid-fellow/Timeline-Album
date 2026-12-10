@@ -21,6 +21,7 @@ from app.models.user import User
 from app.schemas.photo import PhotoResponse
 from app.utils.exif import extract_photo_exif
 from app.utils.image import (
+    compute_sha256_bytes,
     delete_image_files,
     ensure_preview_image,
     save_image,
@@ -98,10 +99,28 @@ def get_owned_photo(db: Session, photo_id: int, user_id: int) -> Photo | None:
     )
 
 
+def find_user_duplicate_photo(db: Session, user_id: int, content_hash: str) -> Photo | None:
+    """按用户维度查找是否已上传过相同 SHA-256 内容的媒体文件。"""
+    if not content_hash:
+        return None
+    return (
+        db.query(Photo)
+        .outerjoin(Location, Photo.location_id == Location.id)
+        .outerjoin(Trip, Location.trip_id == Trip.id)
+        .outerjoin(Moment, Photo.moment_id == Moment.id)
+        .filter(
+            Photo.content_hash == content_hash,
+            or_(Trip.user_id == user_id, Moment.user_id == user_id),
+        )
+        .first()
+    )
+
+
 @router.post("/upload/{location_id}", status_code=201)
 def upload_photo(
     location_id: int,
     background_tasks: BackgroundTasks,
+    deduplicate: bool = Query(default=False, description="为 true 时按 SHA-256 自动拦截同一用户的重复文件"),
     file: UploadFile = File(...),
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
@@ -132,12 +151,17 @@ def upload_photo(
             logger.warning(f"旅行视频上传失败: {exc} (filename: {file.filename})")
             raise HTTPException(status_code=400, detail=str(exc))
 
+        if deduplicate and saved.content_hash and find_user_duplicate_photo(db, user_id, saved.content_hash):
+            delete_image_files(saved.original_path, saved.thumbnail_path)
+            raise HTTPException(status_code=409, detail="该视频已存在于相册中（已自动跳过重复文件）")
+
         photo = Photo(
             location_id=location_id,
             original_path=saved.original_path,
             thumbnail_path=saved.thumbnail_path,
             file_name=filename,
             file_size=saved.file_size,
+            content_hash=saved.content_hash,
             media_type="video",
             mime_type=saved.mime_type,
             duration=saved.duration,
@@ -160,6 +184,10 @@ def upload_photo(
             logger.warning(f"照片上传失败: 非法图片格式 (filename: {file.filename})")
             raise HTTPException(status_code=400, detail="不是合法的图片文件")
 
+        content_hash = compute_sha256_bytes(file_bytes)
+        if deduplicate and find_user_duplicate_photo(db, user_id, content_hash):
+            raise HTTPException(status_code=409, detail="该照片已存在于相册中（已自动跳过重复文件）")
+
         # 端点是普通 def（自动进线程池，评审 M-7）：PIL 重活与同步 DB 都不占事件循环；
         # save_image 会做扩展名/格式一致性校验（ValueError → 400）
         try:
@@ -177,6 +205,7 @@ def upload_photo(
             # PRD 12.4 的 VARCHAR(255)：入库前截断，SQLite 不强制 VARCHAR 长度（评审 M-13）
             file_name=filename,
             file_size=len(file_bytes),
+            content_hash=content_hash,
             media_type="image",
             mime_type=mime_type,
             taken_at=exif_meta.taken_at,

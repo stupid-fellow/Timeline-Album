@@ -8,7 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Qu
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from app.api.photos import photo_to_response
+from app.api.photos import find_user_duplicate_photo, photo_to_response
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import get_current_user_id
@@ -38,7 +38,13 @@ from app.utils.clustering import (
 )
 from app.utils.exif import extract_photo_exif
 from app.utils import geocoding
-from app.utils.image import delete_image_files, save_image, schedule_preview_generation, validate_image
+from app.utils.image import (
+    compute_sha256_bytes,
+    delete_image_files,
+    save_image,
+    schedule_preview_generation,
+    validate_image,
+)
 from app.utils.upload import UploadSizeExceeded, read_upload_limited_sync
 from app.utils import video as video_utils
 from app.utils.webdav_sync import schedule_debounced_sync
@@ -484,6 +490,7 @@ def upload_moment_media(
     moment_id: int,
     background_tasks: BackgroundTasks,
     auto_fill_moment: bool = Query(default=False),
+    deduplicate: bool = Query(default=False),
     file: UploadFile = File(...),
     user_id: int = Depends(get_current_user_id),
     db: Session = Depends(get_db),
@@ -520,6 +527,10 @@ def upload_moment_media(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
+        if deduplicate and saved.content_hash and find_user_duplicate_photo(db, user_id, saved.content_hash):
+            delete_image_files(saved.original_path, saved.thumbnail_path)
+            raise HTTPException(status_code=409, detail="该视频已存在于相册中（已自动跳过重复文件）")
+
         photo = Photo(
             location_id=None,
             moment_id=moment_id,
@@ -527,6 +538,7 @@ def upload_moment_media(
             thumbnail_path=saved.thumbnail_path,
             file_name=filename,
             file_size=saved.file_size,
+            content_hash=saved.content_hash,
             media_type="video",
             mime_type=saved.mime_type,
             duration=saved.duration,
@@ -547,6 +559,10 @@ def upload_moment_media(
         if not validate_image(file_bytes):
             raise HTTPException(status_code=400, detail="不是合法的图片文件")
 
+        content_hash = compute_sha256_bytes(file_bytes)
+        if deduplicate and find_user_duplicate_photo(db, user_id, content_hash):
+            raise HTTPException(status_code=409, detail="该照片已存在于相册中（已自动跳过重复文件）")
+
         exif_meta = extract_photo_exif(file_bytes)
         try:
             paths = save_image(file_bytes, filename, max_size=settings.MAX_MOMENT_IMAGE_SIZE)
@@ -561,6 +577,7 @@ def upload_moment_media(
             thumbnail_path=paths["thumbnail_path"],
             file_name=filename,
             file_size=len(file_bytes),
+            content_hash=content_hash,
             media_type="image",
             mime_type=mime_type,
             taken_at=exif_meta.taken_at,

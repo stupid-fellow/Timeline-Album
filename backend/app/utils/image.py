@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import os
 from pathlib import Path, PurePosixPath
 import threading
@@ -212,6 +213,79 @@ def schedule_preview_generation(original_path: str) -> None:
         ensure_preview_image(original_path)
     except Exception as exc:
         logger.debug("后台预生成预览图跳过 (%s): %s", original_path, exc)
+
+
+def compute_sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def compute_sha256_file(path: Path, chunk_size: int = 1024 * 1024) -> str:
+    hasher = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(chunk_size)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+async def backfill_missing_content_hashes(
+    initial_delay_seconds: float = 25.0,
+    interval_seconds: float = 0.15,
+) -> None:
+    """低优先级后台补齐存量照片/视频的 SHA-256 内容哈希，供后续去重使用。"""
+    if os.environ.get("TESTING") == "1":
+        return
+    try:
+        if initial_delay_seconds > 0:
+            await asyncio.sleep(initial_delay_seconds)
+
+        from app.core import database as db_module
+        from app.models.photo import Photo
+
+        db = db_module.SessionLocal()
+        try:
+            rows = (
+                db.query(Photo.id, Photo.original_path)
+                .filter(Photo.content_hash.is_(None))
+                .order_by(Photo.id.desc())
+                .all()
+            )
+            items = [(r[0], r[1]) for r in rows if r and r[1]]
+        finally:
+            db.close()
+
+        upload_root = settings.UPLOAD_DIR.resolve()
+        updated = 0
+        for photo_id, orig_rel in items:
+            try:
+                safe_rel = validate_stored_path(orig_rel)
+                target = (upload_root / safe_rel).resolve()
+                if not target.is_relative_to(upload_root) or not target.is_file():
+                    continue
+                digest = await asyncio.to_thread(compute_sha256_file, target)
+                db2 = db_module.SessionLocal()
+                try:
+                    p = db2.query(Photo).filter(Photo.id == photo_id).first()
+                    if p and not p.content_hash:
+                        p.content_hash = digest
+                        db2.commit()
+                        updated += 1
+                finally:
+                    db2.close()
+                if interval_seconds > 0:
+                    await asyncio.sleep(interval_seconds)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                continue
+        if updated > 0:
+            logger.info("后台内容哈希回填完成，共更新 %s 条存量记录", updated)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning("后台内容哈希回填异常: %s", exc)
 
 
 async def backfill_missing_previews(

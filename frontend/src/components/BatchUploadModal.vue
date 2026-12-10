@@ -475,6 +475,7 @@ async function handleSubmit() {
   let failureCount = 0
   let createdNodes = 0
   let mergedNodes = 0
+  let totalSkippedDuplicates = 0
 
   try {
     for (const c of clusters.value) {
@@ -521,6 +522,7 @@ async function handleSubmit() {
         }
       }
 
+      let skippedDuplicates = 0
       for (const id of pendingIds) {
         const item = filesById.value[id]
         if (!item) continue
@@ -529,6 +531,7 @@ async function handleSubmit() {
         try {
           await uploadMomentMedia(targetMomentId, item.file, {
             autoFillMoment: item.kind === 'video' && !c.locationName.trim() && c.latitude == null,
+            deduplicate: true,
             onProgress: (p) => {
               item.progress = p
             },
@@ -537,11 +540,21 @@ async function handleSubmit() {
           item.progress = 100
           anyUploaded.value = true
         } catch (err: any) {
+          if (err?.response?.status === 409) {
+            item.status = 'done'
+            item.progress = 100
+            item.error = '已存在，已跳过'
+            skippedDuplicates++
+            continue
+          }
           item.status = 'failed'
           const detail = err?.response?.data?.detail
           item.error = typeof detail === 'string' ? detail : '上传失败'
           failureCount++
         }
+      }
+      if (skippedDuplicates > 0) {
+        totalSkippedDuplicates += skippedDuplicates
       }
     }
 
@@ -553,9 +566,10 @@ async function handleSubmit() {
     const summaryParts: string[] = []
     if (createdNodes > 0) summaryParts.push(`新建 ${createdNodes} 个时光节点`)
     if (mergedNodes > 0) summaryParts.push(`合并进 ${mergedNodes} 个已有节点`)
+    if (totalSkippedDuplicates > 0) summaryParts.push(`已自动跳过 ${totalSkippedDuplicates} 项重复媒体`)
     ElMessage.success(
       summaryParts.length > 0
-        ? `批量导入完成：${summaryParts.join('，')}，共上传 ${totalActiveFiles.value} 项媒体`
+        ? `批量导入完成：${summaryParts.join('，')}`
         : '批量导入完成',
     )
     anyUploaded.value = false

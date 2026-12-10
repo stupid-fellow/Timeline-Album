@@ -89,13 +89,17 @@ export function uploadMomentMedia(
   file: File,
   options: {
     autoFillMoment?: boolean
+    deduplicate?: boolean
     onProgress?: (percent: number) => void
   } = {},
 ) {
   const formData = new FormData()
   formData.append('file', file)
+  const params: Record<string, boolean> = {}
+  if (options.autoFillMoment) params.auto_fill_moment = true
+  if (options.deduplicate) params.deduplicate = true
   return request.post<Photo>(`/moments/${momentId}/photos`, formData, {
-    params: options.autoFillMoment ? { auto_fill_moment: true } : undefined,
+    params: Object.keys(params).length > 0 ? params : undefined,
     headers: { 'Content-Type': 'multipart/form-data' },
     // 允许最高 2GB 视频在慢速 VPS 上长时间流式上传而不触发默认超时
     timeout: 0,
