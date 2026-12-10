@@ -99,7 +99,7 @@ docker compose up -d --build
   cd album && git pull && docker compose up -d --build
   ```
 - **二次开发说明**：
-  - 如在本地修改了前端代码，提交推送前运行一次 `cd frontend && npm run build`（Windows 也可直接执行 `.\scripts\build-frontend.ps1`，约 1~2 秒）更新 `frontend/dist` 即可。
+  - 如在本地修改了前端代码，提交推送前运行一次 `cd frontend && npm run build`（Windows 也可直接执行 `.\scripts\build-frontend.ps1`，约 1~2 秒）更新 `frontend/dist` 即可；可用 `.\scripts\check-frontend-dist.ps1` 校验 `frontend/dist` 与源码是否一致，或用 `.\scripts\pre-push.ps1` 一键跑完前后端测试与构建校验。
   - 如确实需要在服务器容器内从源码全量编译前端，保留有原始 [frontend/Dockerfile](./frontend/Dockerfile)，将 `docker-compose.yml` 中前端的 `dockerfile` 改为 `Dockerfile` 即可。
 
 ---
