@@ -1,6 +1,10 @@
 services:
   frontend:
-    build: ./frontend
+    # 默认直接打包仓库内已预编译的 frontend/dist，跳过 VPS 上耗时的 Node / Vite 编译；
+    # 若需在容器内从源码重新编译，可改为 dockerfile: Dockerfile
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.prebuilt
     ports:
       - "8001:8080"
     depends_on:

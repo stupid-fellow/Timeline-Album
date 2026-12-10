@@ -8,7 +8,7 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
-dist
+# dist/ 保留给仓库内免编译极速 Docker 部署（Dockerfile.prebuilt），不再忽略
 dist-ssr
 *.local
 .env

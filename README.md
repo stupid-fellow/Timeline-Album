@@ -60,7 +60,7 @@
   - `photos/<日期>_<地点>/<原始文件名>`：原图与视频按对应时间地址自动分文件夹存放（自动清洗非法字符并处理同名文件）；
   - `thumbnails/`：缩略图独立收纳，不混入原图文件夹；
   - `data/album_snapshot.json` 与 `data/sync_manifest.json`：完整时光记录、旅行、地点、坐标、备注与增量同步清单（未变更文件秒级跳过）。
-- **双触发自动同步**：支持**数据/照片变更后 10 秒防抖自动增量同步** + **后台定时轮询同步**（15 分钟 ~ 24 小时可选），以及一键**测试连接**、**立即同步**和换机后的**一键幂等恢复**。
+- **双触发自动同步 + 大视频加固与实时进度**：支持**数据/照片变更后 10 秒防抖自动增量同步** + **后台定时轮询同步**（15 分钟 ~ 24 小时可选），以及一键**测试连接**、**后台异步立即同步**（展示总进度条、当前文件 MB/s 网速、等待远端落盘状态与**一键停止同步**）和换机后的**一键幂等恢复**；优先同步常规图片与缩略图、最后流式同步大视频（短连接 + `HEAD` 超时确认免重传 + 单文件失败不阻断全局与断点续传）。
 - WebDAV 密码在 SQLite 中采用基于 `JWT_SECRET` 派生的 Encrypt-then-MAC（SHA-256 CTR + HMAC-SHA256）加密存储，接口永不回传明文密码；默认关闭远端镜像删除以防误删。
 
 ### 5. 私人安全：取消公开注册 + 初次安装账户设置页
@@ -70,17 +70,11 @@
 
 ---
 
-## 部署方式一：VPS Docker Compose 源码构建一键部署（推荐，1C1G 可跑）
+## 部署方式一：VPS Docker Compose 免前端编译极速部署（推荐，512MB 内存即可秒跑）
 
-无需依赖第三方 CI / 镜像仓库，直接在 VPS 上拉取代码并构建运行：
+仓库已内置本地预编译好的前端静态产物（`frontend/dist`），`docker-compose.yml` 默认通过 [frontend/Dockerfile.prebuilt](./frontend/Dockerfile.prebuilt) 直接打包进轻量 `nginx` 镜像，**无需在 VPS 上安装 Node 或执行耗时的 Vite 编译**，小内存 VPS 也能几秒完成首次部署与后续更新：
 
-### 1. （1C1G / 1C2G 小内存 VPS 建议）先补 2GB Swap 防止前端编译内存不足
-
-```bash
-sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
-```
-
-### 2. 拉取代码并生成 `.env`
+### 1. 拉取代码并生成 `.env`
 
 ```bash
 git clone https://github.com/stupid-fellow/Timeline-Album.git album && cd album
@@ -92,19 +86,22 @@ sed -i "s|^PUID=.*|PUID=$(id -u)|; s|^PGID=.*|PGID=$(id -g)|" .env
 
 *(其余 `AMAP_KEY` 等均为可选；若服务器未装 `python3`，可用 `openssl rand -base64 36` 生成 32 字节以上随机串填入 `JWT_SECRET=`。)*
 
-### 3. 构建并启动
+### 2. 构建并启动
 
 ```bash
 docker compose up -d --build
 ```
 
 - 前端入口：`http://<VPS_IP>:8001`
-- 后端 API：`http://<VPS_IP>:8002`（生产环境建议仅通过外层 HTTPS 反代访问前端端口，不对公网暴露 8002）
+- 后端 API：`http://<VPS_IP>:8002`（生产环境建议仅开放前端端口，不对公网暴露 8002）
 - 首次打开网页会自动弹出 **「初次安装 · 设置管理员账户」** 页面，设置好用户名与密码即可开始使用。
-- **后续一键升级**（数据完整保留在 `./data`）：
+- **后续一键极速升级**（数据完整保留在 `./data`，通常只需几秒）：
   ```bash
   cd album && git pull && docker compose up -d --build
   ```
+- **二次开发说明**：
+  - 如在本地修改了前端代码，提交推送前运行一次 `cd frontend && npm run build`（Windows 也可直接执行 `.\scripts\build-frontend.ps1`，约 1~2 秒）更新 `frontend/dist` 即可。
+  - 如确实需要在服务器容器内从源码全量编译前端，保留有原始 [frontend/Dockerfile](./frontend/Dockerfile)，将 `docker-compose.yml` 中前端的 `dockerfile` 改为 `Dockerfile` 即可。
 
 ---
 

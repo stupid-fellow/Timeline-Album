@@ -1,0 +1,8 @@
+# 极速免编译前端镜像：直接打包仓库内预编译的 frontend/dist，
+# 跳过 VPS 上的 Node / npm / Vite 编译，512MB 小内存服务器也能几秒完成部署与更新。
+# 如需在容器内从源码重新编译，请使用同目录的 Dockerfile。
+FROM nginxinc/nginx-unprivileged:1.27-alpine
+COPY dist /usr/share/nginx/html
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+USER nginx
+EXPOSE 8080
