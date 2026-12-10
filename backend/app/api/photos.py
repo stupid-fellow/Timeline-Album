@@ -23,6 +23,7 @@ from app.utils.exif import extract_photo_exif
 from app.utils.image import validate_image, save_image, delete_image_files
 from app.utils import video as video_utils
 from app.utils.upload import UploadSizeExceeded, read_upload_limited_sync
+from app.utils.webdav_sync import schedule_debounced_sync
 from app.utils.storage import (
     StoredFileUnavailable,
     UnsafeStoredPath,
@@ -192,6 +193,7 @@ def upload_photo(
         logger.exception("照片数据库记录写入失败")
         raise HTTPException(status_code=500, detail="照片保存失败，请稍后重试")
     db.refresh(photo)
+    schedule_debounced_sync(user_id)
 
     user = db.query(User).filter(User.id == user_id).first()
     auth_ver = user.auth_version if user else 1
@@ -278,6 +280,7 @@ def delete_photo(
 
     db.delete(photo)
     db.commit()
+    schedule_debounced_sync(user_id)
 
     try:
         delete_image_files(original_path, thumbnail_path)

@@ -41,6 +41,7 @@ declare module 'vue' {
     TripHero: typeof import('./src/components/TripHero.vue')['default']
     TypewriterText: typeof import('./src/components/TypewriterText.vue')['default']
     UpdatePrompt: typeof import('./src/components/UpdatePrompt.vue')['default']
+    WebDavSyncSection: typeof import('./src/components/WebDavSyncSection.vue')['default']
   }
   export interface GlobalDirectives {
     vLoading: typeof import('element-plus/es')['ElLoadingDirective']

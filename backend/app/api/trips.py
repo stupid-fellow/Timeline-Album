@@ -17,6 +17,7 @@ from app.schemas.location import LocationCreate, LocationUpdate, LocationRespons
 from app.utils.escape import escape_like
 from app.utils.image import delete_image_files
 from app.utils.trip_view import cover_photo_ids, cover_photo_url, location_to_response, trip_cities
+from app.utils.webdav_sync import schedule_debounced_sync
 
 logger = logging.getLogger(__name__)
 
@@ -183,6 +184,7 @@ def create_trip(
     db.flush()
     db.commit()
     db.refresh(trip)
+    schedule_debounced_sync(user_id)
     return _trip_to_response(trip)
 
 
@@ -386,6 +388,7 @@ def update_trip(
             )
 
     covers = cover_photo_ids(db, [trip.id])
+    schedule_debounced_sync(user_id)
     return _trip_to_response(trip, covers.get(trip.id))
 
 
@@ -409,6 +412,7 @@ def delete_trip(
     # 避免提交失败时留下指向已删除文件的活记录
     db.delete(trip)
     db.commit()
+    schedule_debounced_sync(user_id)
 
     failed_files = []
     for orig, thumb in photo_files:

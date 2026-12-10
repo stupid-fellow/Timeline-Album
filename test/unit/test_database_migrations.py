@@ -4,10 +4,10 @@ import pytest
 import app.core.database as database
 from app.core.database import Base
 from app.core.migrations import run_startup_migrations
-from app.models import location, moment, photo, share, trip, user  # noqa: F401
+from app.models import location, moment, photo, share, trip, user, webdav  # noqa: F401
 
 BASELINE_REVISION = "0001_baseline"
-HEAD_REVISION = "0002_add_moments_and_video"
+HEAD_REVISION = "0003_add_webdav_sync"
 
 
 def _build_legacy_engine(tmp_path, name, request, with_auth_version=True):
@@ -85,7 +85,7 @@ def test_fresh_database_upgrades_to_full_schema_and_is_idempotent(tmp_path):
     run_startup_migrations(engine)
 
     tables = set(inspect(engine).get_table_names())
-    assert {"users", "trips", "locations", "photos", "shares", "moments", "alembic_version"} <= tables
+    assert {"users", "trips", "locations", "photos", "shares", "moments", "webdav_configs", "alembic_version"} <= tables
     version = engine.connect().execute(text("SELECT version_num FROM alembic_version")).scalar_one()
     assert version == HEAD_REVISION
 

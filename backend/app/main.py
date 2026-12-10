@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from app.core.config import settings, validate_jwt_secret
 from app.core.migrations import run_startup_migrations
 from app.utils.zip_utils import cleanup_stale_temp_zips
-from app.api import auth, trips, photos, shares, stats, timeline, export_import, amap, account, search, moments
+from app.api import auth, trips, photos, shares, stats, timeline, export_import, amap, account, search, moments, webdav
 
 
 def _sanitize_error_value(value):
@@ -39,7 +39,10 @@ async def lifespan(app):
     validate_jwt_secret(settings.JWT_SECRET)
     run_startup_migrations()
     cleanup_stale_temp_zips()
+    from app.utils.webdav_sync import auto_sync_manager
+    auto_sync_manager.start()
     yield
+    await auto_sync_manager.stop()
     # 关闭 HTTP 客户端，释放连接资源
     from app.api.amap import close_http_client
     from app.utils.geocoding import close_geocode_client
@@ -117,6 +120,7 @@ app.include_router(amap.router)
 app.include_router(account.router)
 app.include_router(search.router)
 app.include_router(moments.router)
+app.include_router(webdav.router)
 
 
 @app.get("/api/health")

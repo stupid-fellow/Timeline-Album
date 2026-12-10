@@ -253,3 +253,57 @@ export interface SearchResult {
   trips: { id: number; title: string; description: string | null; start_date: string; end_date: string }[]
   locations: { id: number; name: string; address: string; city: string; province: string; trip_id: number; trip_title: string }[]
 }
+
+export interface WebDavConfigResponse {
+  enabled: boolean
+  server_url: string
+  username: string
+  has_password: boolean
+  remote_path: string
+  auto_sync_interval_minutes: number
+  sync_on_change: boolean
+  sync_media: boolean
+  sync_delete: boolean
+  last_sync_at: string | null
+  last_sync_status: 'idle' | 'running' | 'success' | 'error' | string
+  last_sync_message: string
+  last_sync_uploaded_files: number
+  last_sync_skipped_files: number
+}
+
+export interface WebDavConfigUpdatePayload {
+  enabled: boolean
+  server_url: string
+  username: string
+  password?: string
+  remote_path: string
+  auto_sync_interval_minutes: number
+  sync_on_change: boolean
+  sync_media: boolean
+  sync_delete: boolean
+}
+
+export interface WebDavTestResponse {
+  ok: boolean
+  message: string
+}
+
+export interface WebDavSyncResponse {
+  status: string
+  message: string
+  uploaded_files: number
+  skipped_files: number
+  deleted_files: number
+  synced_moments: number
+  synced_trips: number
+  last_sync_at: string | null
+}
+
+export interface WebDavRestoreResponse {
+  status: string
+  message: string
+  restored_moments: number
+  restored_trips: number
+  restored_media_files: number
+  skipped_media_files: number
+}

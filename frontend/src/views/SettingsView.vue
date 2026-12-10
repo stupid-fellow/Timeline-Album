@@ -10,6 +10,7 @@ import { checkForUpdate } from '../pwa/checkForUpdate'
 import { useInstallPrompt } from '../composables/useInstallPrompt'
 import { formatDateCN } from '../utils/format'
 import { downloadBlob, scrollToSection } from '../utils/dom'
+import WebDavSyncSection from '../components/WebDavSyncSection.vue'
 import type { ShareListItem } from '../types'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -263,6 +264,7 @@ const railItems = [
   { id: 'sec-account', label: '账号' },
   { id: 'sec-shares', label: '分享链接' },
   { id: 'sec-data', label: '数据' },
+  { id: 'sec-webdav', label: 'WebDAV 同步' },
   { id: 'sec-appearance', label: '外观' },
   { id: 'sec-password', label: '安全' },
   { id: 'sec-app', label: '应用' },
@@ -426,6 +428,9 @@ const railItems = [
             </div>
           </div>
         </section>
+
+        <!-- WebDAV 自动同步 -->
+        <WebDavSyncSection />
 
         <!-- 外观设置 -->
         <section id="sec-appearance" class="settings-section">

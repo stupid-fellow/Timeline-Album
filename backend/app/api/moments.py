@@ -41,6 +41,7 @@ from app.utils import geocoding
 from app.utils.image import delete_image_files, save_image, validate_image
 from app.utils.upload import UploadSizeExceeded, read_upload_limited_sync
 from app.utils import video as video_utils
+from app.utils.webdav_sync import schedule_debounced_sync
 
 logger = logging.getLogger(__name__)
 
@@ -396,6 +397,7 @@ def create_moment(
     db.add(moment)
     db.commit()
     db.refresh(moment)
+    schedule_debounced_sync(user_id)
     auth_ver = _get_user_auth_version(db, user_id)
     return _moment_to_response(moment, user_id=user_id, auth_version=auth_ver)
 
@@ -444,6 +446,7 @@ def update_moment(
 
     db.commit()
     db.refresh(moment)
+    schedule_debounced_sync(user_id)
     auth_ver = _get_user_auth_version(db, user_id)
     return _moment_to_response(moment, user_id=user_id, auth_version=auth_ver)
 
@@ -466,6 +469,7 @@ def delete_moment(
     file_pairs = [(p.original_path, p.thumbnail_path) for p in moment.photos]
     db.delete(moment)
     db.commit()
+    schedule_debounced_sync(user_id)
 
     for orig, thumb in file_pairs:
         try:
@@ -595,6 +599,7 @@ def upload_moment_media(
         raise HTTPException(status_code=500, detail="媒体保存失败，请稍后重试")
 
     db.refresh(photo)
+    schedule_debounced_sync(user_id)
     auth_ver = _get_user_auth_version(db, user_id)
     return photo_to_response(photo, user_id=user_id, auth_version=auth_ver)
 
@@ -622,6 +627,7 @@ def delete_moment_media(
     orig_path, thumb_path = photo.original_path, photo.thumbnail_path
     db.delete(photo)
     db.commit()
+    schedule_debounced_sync(user_id)
     try:
         delete_image_files(orig_path, thumb_path)
     except Exception as exc:

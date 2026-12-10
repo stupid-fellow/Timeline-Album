@@ -34,7 +34,7 @@ _shared_session = []
 def _create_test_app():
     """创建带测试数据库的 FastAPI 应用。"""
     from app.main import app as fastapi_app
-    from app.models import user, trip, location, moment, photo, share  # noqa: F401
+    from app.models import user, trip, location, moment, photo, share, webdav  # noqa: F401
 
     engine = create_engine(
         "sqlite://",

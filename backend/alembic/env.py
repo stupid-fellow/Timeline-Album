@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from alembic import context  # noqa: E402
 
 from app.core.database import Base  # noqa: E402
-from app.models import location, moment, photo, share, trip, user  # noqa: E402,F401
+from app.models import location, moment, photo, share, trip, user, webdav  # noqa: E402,F401
 
 target_metadata = Base.metadata
 
